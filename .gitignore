@@ -9,4 +9,4 @@ rust/target/
 archive/
 
 # зібраний exe (збирається з rust/)
-/ds5-bridge.exe
+/ds5-bridge*.exe
