@@ -71,7 +71,8 @@ pub fn hex_encode(b: &[u8]) -> String {
 }
 
 pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    // не-ASCII: зріз s[i..i + 2] інакше може впасти посеред символу
+    if s.len() % 2 != 0 || !s.is_ascii() {
         return None;
     }
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
@@ -88,4 +89,50 @@ pub fn save_dongle_address(path: &PathBuf, addr: Addr) {
         let _ = std::fs::create_dir_all(dir);
     }
     let _ = std::fs::write(path, json!({"address": addr.to_string()}).to_string());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_roundtrip() {
+        let b = [0x00, 0x7f, 0xab, 0xff];
+        assert_eq!(hex_encode(&b), "007fabff");
+        assert_eq!(hex_decode("007fabff").unwrap(), b);
+        assert_eq!(hex_decode("007FABFF").unwrap(), b);
+    }
+
+    #[test]
+    fn hex_decode_rejects_bad_input_without_panic() {
+        assert_eq!(hex_decode("abc"), None);
+        assert_eq!(hex_decode("zz"), None);
+        assert_eq!(hex_decode("aé0"), None, "не-ASCII не має панікувати на межі символу");
+    }
+
+    #[test]
+    fn keystore_put_get_remove() {
+        let path = std::env::temp_dir().join(format!("ds5_keys_test_{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let ks = KeyStore::new(path.clone());
+        let a = Addr::parse("AA:BB:CC:00:11:22").unwrap();
+        let key = [7u8; 16];
+        assert_eq!(ks.get(a), None);
+        ks.put(a, key, 4);
+        assert_eq!(ks.get(a), Some(key));
+        assert_eq!(ks.peers(), vec![a]);
+        ks.remove(a);
+        assert_eq!(ks.get(a), None);
+        assert!(ks.peers().is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn dongle_address_roundtrip() {
+        let path = std::env::temp_dir().join(format!("ds5_dongle_test_{}.json", std::process::id()));
+        let a = Addr::parse("02:00:00:DA:00:01").unwrap();
+        save_dongle_address(&path, a);
+        assert_eq!(load_dongle_address(&path), Some(a));
+        let _ = std::fs::remove_file(&path);
+    }
 }

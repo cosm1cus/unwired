@@ -321,3 +321,27 @@ pub fn set_autostart(on: bool) -> bool {
         !task_exists(TASK_AUTO) || schtasks(&["/Delete", "/TN", TASK_AUTO, "/F"])
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_dir_ignores_case_and_trailing_slash() {
+        assert!(same_dir(Path::new(r"C:\DS5-Bridge\x\"), Path::new(r"c:\ds5-bridge\X")));
+        assert!(!same_dir(Path::new(r"C:\a"), Path::new(r"C:\ab")));
+    }
+
+    #[test]
+    fn installed_home_reads_home_txt() {
+        let dir = std::env::temp_dir().join(format!("ds5_home_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        assert_eq!(installed_home(&dir), None, "без home.txt — exe у своїй папці");
+        let target = std::env::temp_dir();
+        std::fs::write(dir.join(HOME_FILE), format!("\u{feff}{}\r\n", target.display())).unwrap();
+        assert_eq!(installed_home(&dir), Some(target), "BOM і перенос рядка не заважають");
+        std::fs::write(dir.join(HOME_FILE), r"relative\path").unwrap();
+        assert_eq!(installed_home(&dir), None, "відносний шлях не приймаємо");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -411,3 +411,44 @@ impl Events {
     #[cfg(not(windows))]
     fn send(self) {}
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn idle() -> Vec<u8> {
+        let mut d = vec![0u8; 64];
+        d[0] = 0x01;
+        d[8] = 0x08; // хрестовина в спокої
+        d
+    }
+
+    #[test]
+    fn default_chord_is_ps_l2_r2() {
+        let m = parse_chord(DEFAULT_CHORD);
+        assert_eq!(m, BIT_PS | (1 << 6) | (1 << 7));
+        assert_eq!(chord_name(m), DEFAULT_CHORD);
+        assert_eq!(parse_chord("ps+l2 + R2"), m, "регістр і пробіли не важливі");
+    }
+
+    #[test]
+    fn chord_name_roundtrip_with_dpad() {
+        let m = parse_chord("Options + Up + Left");
+        assert_eq!(parse_chord(&chord_name(m)), m);
+        assert_eq!(m.count_ones(), 3);
+    }
+
+    #[test]
+    fn pressed_buttons_and_hat() {
+        assert_eq!(pressed(&idle()), 0);
+        let mut d = idle();
+        d[8] = 0x20 | 0x08;
+        assert_eq!(pressed(&d), BIT_CROSS);
+        d[8] = 0x01; // вгору-вправо
+        assert_eq!(pressed(&d), (1 << BIT_DPAD0) | (1 << (BIT_DPAD0 + 1)));
+        d[8] = 0x08;
+        d[10] = 0x01;
+        assert_eq!(pressed(&d), BIT_PS);
+        assert_eq!(pressed(&[0u8; 5]), 0, "закороткий звіт");
+    }
+}

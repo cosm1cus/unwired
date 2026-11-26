@@ -1615,3 +1615,94 @@ impl Bridge {
         self.au.lock().unwrap().pairs.len()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// BT-інпут 0x31 у HIDP-обгортці (0xA1), з правильною CRC і геймпадом у спокої.
+    fn bt_input() -> Vec<u8> {
+        let mut r = vec![0u8; 78];
+        r[0] = 0x31;
+        for (i, b) in r.iter_mut().enumerate().take(74).skip(2) {
+            *b = i as u8;
+        }
+        // кнопки (USB-байти 8..10 = BT-байти 9..11): нічого не натиснуто, хрестовина в спокої
+        r[9] = 0x08;
+        r[10] = 0;
+        r[11] = 0;
+        r[55] = 0; // навушники не вставлено
+        seal(IN_SEED, &mut r);
+        let mut pdu = vec![0xA1];
+        pdu.extend(r);
+        pdu
+    }
+
+    #[test]
+    fn bt_input_becomes_usb_report() {
+        let b = Bridge::new(1.0, 48);
+        let pdu = bt_input();
+        b.on_bt_interrupt(&pdu);
+        let usb = b.take_input(true).expect("свіжий інпут");
+        assert_eq!(usb.len(), 64);
+        assert_eq!(usb[0], 0x01, "USB report id");
+        assert_eq!(&usb[1..], &pdu[3..66], "BT-байти 2..65 → USB 1..64");
+        assert!(b.take_input(true).is_none(), "той самий інпут — не свіжий вдруге");
+        assert_eq!(b.stats.get("bt_in"), 1);
+    }
+
+    #[test]
+    fn bt_input_with_bad_crc_is_dropped() {
+        let b = Bridge::new(1.0, 48);
+        let mut pdu = bt_input();
+        pdu[20] ^= 0xFF;
+        b.on_bt_interrupt(&pdu);
+        assert!(b.take_input(false).is_none());
+        assert_eq!(b.stats.get("bt_in_bad"), 1);
+    }
+
+    #[test]
+    fn headphone_flag_is_tracked() {
+        let b = Bridge::new(1.0, 48);
+        let mut pdu = bt_input();
+        pdu[1 + 55] |= 0x01;
+        seal(IN_SEED, &mut pdu[1..]);
+        b.on_bt_interrupt(&pdu);
+        assert!(b.headphones_on());
+    }
+
+    #[test]
+    fn game_output_is_wrapped_for_bt_and_deduplicated() {
+        let b = Bridge::new(1.0, 48);
+        let mut out = vec![0u8; 48];
+        out[0] = 0x02;
+        out[1] = 0xFF;
+        out[45] = 0x7F;
+        b.on_usb_output(&out); // без BT-зв'язку звіт лишається в черзі
+        let r = b.st.lock().unwrap().pending_output.clone().expect("звіт для BT");
+        assert_eq!(r.len(), 78);
+        assert_eq!((r[0], r[2]), (0x31, 0x10));
+        assert_eq!(&r[3..50], &out[1..48], "USB-байти 1..48 → BT 3..50");
+        b.on_usb_output(&out);
+        assert_eq!(b.stats.get("usb_out_dup"), 1, "той самий звіт за <500 мс не пересилаємо");
+        out[1] = 0x00;
+        b.on_usb_output(&out);
+        assert_eq!(b.stats.get("usb_out_dup"), 1, "змінений звіт іде одразу");
+        b.on_usb_output(&[0x05, 1, 2]);
+        assert_eq!(b.stats.get("usb_out_other"), 1);
+    }
+
+    #[test]
+    fn fir_kernels_are_normalized_symmetric_lowpass() {
+        for (k, taps) in [(fir_kernel(), FIR_TAPS), (fir_kernel_sharp(), FIR2_TAPS)] {
+            assert_eq!(k.len(), taps);
+            let sum: f32 = k.iter().sum();
+            assert!((sum - 1.0).abs() < 1e-4, "постійна складова проходить без змін (сума {sum})");
+            for i in 0..taps / 2 {
+                assert!((k[i] - k[taps - 1 - i]).abs() < 1e-6, "лінійна фаза: симетрія на {i}");
+            }
+            let mid = k[taps / 2];
+            assert!(k.iter().all(|&v| v <= mid), "максимум у центрі");
+        }
+    }
+}

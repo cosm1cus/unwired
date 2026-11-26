@@ -267,3 +267,35 @@ impl AclSplitter {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_split_across_transfers() {
+        let mut s = EventSplitter::default();
+        assert!(s.feed(&[0x0E, 0x04, 0x01]).is_empty(), "неповна подія чекає продовження");
+        let out = s.feed(&[0x03, 0x0C, 0x00, 0x13, 0x01, 0xAA]);
+        assert_eq!(out, vec![vec![0x0E, 0x04, 0x01, 0x03, 0x0C, 0x00], vec![0x13, 0x01, 0xAA]]);
+    }
+
+    #[test]
+    fn barrot_stray_byte_is_dropped() {
+        let mut s = EventSplitter::default();
+        let before = BARROT_DROPPED.load(Ordering::Relaxed);
+        let out = s.feed(&[0x0E, 0x01, 0x00, 0xFF]);
+        assert_eq!(out, vec![vec![0x0E, 0x01, 0x00]]);
+        assert!(BARROT_DROPPED.load(Ordering::Relaxed) > before);
+        // наступний трансфер починається з чистого буфера
+        assert_eq!(s.feed(&[0x0F, 0x00]), vec![vec![0x0F, 0x00]]);
+    }
+
+    #[test]
+    fn acl_split_across_transfers() {
+        let mut s = AclSplitter::default();
+        assert!(s.feed(&[0x01, 0x20, 0x03, 0x00, 0x0A, 0x0B]).is_empty());
+        let out = s.feed(&[0x0C, 0x01, 0x20, 0x00, 0x00]);
+        assert_eq!(out, vec![vec![0x01, 0x20, 0x03, 0x00, 0x0A, 0x0B, 0x0C], vec![0x01, 0x20, 0x00, 0x00]]);
+    }
+}

@@ -158,3 +158,24 @@ pub fn err(code: u8) -> String {
 pub fn le16(b: &[u8], i: usize) -> u16 {
     u16::from_le_bytes([b[i], b[i + 1]])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addr_parse_display_roundtrip() {
+        let a = Addr::parse("AA:BB:CC:00:11:22").unwrap();
+        assert_eq!(a.0, [0x22, 0x11, 0x00, 0xCC, 0xBB, 0xAA], "у HCI байти little-endian");
+        assert_eq!(a.to_string(), "AA:BB:CC:00:11:22");
+        assert_eq!(Addr::parse("aa:bb:cc:00:11:22/P"), Some(a), "суфікс /P з файлу ключів");
+        assert_eq!(Addr::from_le(&a.0), a);
+    }
+
+    #[test]
+    fn addr_parse_rejects_garbage() {
+        assert_eq!(Addr::parse("AA:BB:CC:00:11"), None);
+        assert_eq!(Addr::parse("AA:BB:CC:00:11:ZZ"), None);
+        assert_eq!(Addr::parse(""), None);
+    }
+}

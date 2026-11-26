@@ -18,6 +18,15 @@ const PLAYER: [((u8, u8, u8), u8); SLOTS] = [
 ];
 const DETACH_AFTER: Duration = Duration::from_secs(120);
 const PAIR_TIMEOUT: Duration = Duration::from_secs(40);
+/// У віконному режимі рядок статистики потрапляє в лог раз на стільки секунд (у консолі — щосекунди).
+const GUI_STATS_EVERY: u32 = 60;
+/// Лічильники, приріст яких означає проблему: такий рядок пишемо в лог одразу.
+const STATS_TROUBLE: [&str; 4] = ["stalls", "bt_in_bad", "h_bursts_lost", "mic_lost"];
+
+/// Чи писати рядок статистики в лог на цьому тику (тик — 1 с, лічиться з 1).
+fn stats_due(console: bool, tick: u32, trouble: bool) -> bool {
+    console || trouble || tick % GUI_STATS_EVERY == 1
+}
 
 struct Slot {
     n: usize,
@@ -62,6 +71,8 @@ struct Ctx {
     pairing: Option<Pairing>,
     t0: Instant,
     lines: u32,
+    /// секунди від старту для print_stats
+    stats_tick: u32,
     scan: Option<usize>, // скільки контролерів було підключено при останньому налаштуванні сканування
     paired: Vec<Addr>,
     /// data\live_profile.txt: зміна буфера/запасу на ходу (вимірювач хаптики)
@@ -234,6 +245,7 @@ pub async fn run(args: Args) -> Result<()> {
         pairing: None,
         t0: Instant::now(),
         lines: 0,
+        stats_tick: 0,
         scan: None,
         paired: keystore().peers(),
         live_mtime: None,
@@ -938,10 +950,27 @@ impl Ctx {
         }
     }
 
+    /// Щосекунди: рахує швидкості для вікна й пише рядок статистики в лог — у консолі щосекунди,
+    /// у віконному режимі раз на `GUI_STATS_EVERY` с або одразу, якщо щось пішло не так.
     fn print_stats(&mut self, host: &Host) {
         let t = self.t0.elapsed().as_secs_f32();
+        self.stats_tick = self.stats_tick.wrapping_add(1);
         for i in 0..self.slots.len() {
             let Some(handle) = self.slots[i].handle else { continue };
+            let cur = self.slots[i].bridge.stats.snapshot();
+            let prev = &self.slots[i].prev;
+            let d = |k: &'static str| cur.get(k).copied().unwrap_or(0).saturating_sub(prev.get(k).copied().unwrap_or(0));
+            let trouble = STATS_TROUBLE.iter().any(|&k| d(k) > 0);
+            let rate_in = d("bt_in") as u32;
+            if !stats_due(self.args.console, self.stats_tick, trouble) {
+                let sl = &mut self.slots[i];
+                let (lin, lau) = sl.bridge.take_latency();
+                sl.rate_in = rate_in;
+                sl.lat_in = lin.avg_ms();
+                sl.lat_au = lau.avg_ms();
+                sl.prev = cur;
+                continue;
+            }
             if self.lines % 30 == 0 {
                 info!(
                     " сек | P | BT інпут/с | USB інпут/с | гра→BT/с | аудіо пак/с | хаптика кадрів/пакетів/с \
@@ -950,8 +979,7 @@ impl Ctx {
             }
             self.lines += 1;
             let sl = &mut self.slots[i];
-            let cur = sl.bridge.stats.snapshot();
-            let d = |k: &'static str| cur.get(k).copied().unwrap_or(0) - sl.prev.get(k).copied().unwrap_or(0);
+            let d = |k: &'static str| cur.get(k).copied().unwrap_or(0).saturating_sub(sl.prev.get(k).copied().unwrap_or(0));
             let (lin, lau) = sl.bridge.take_latency();
             sl.rate_in = d("bt_in") as u32;
             sl.lat_in = lin.avg_ms();
@@ -1018,5 +1046,19 @@ impl Watchdog {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stats_line_schedule() {
+        assert!(stats_due(true, 7, false), "у консолі — щосекунди");
+        assert!(stats_due(false, 1, false), "у вікні — перший рядок одразу");
+        assert!(!stats_due(false, 2, false));
+        assert!(stats_due(false, GUI_STATS_EVERY + 1, false));
+        assert!(stats_due(false, 2, true), "проблема — пишемо одразу");
     }
 }

@@ -551,3 +551,69 @@ fn deliver_input(b: &Bridge, pend: &Mutex<VecDeque<u32>>, out: &mpsc::UnboundedS
     let _ = seq;
     b.stats.inc("usb_in");
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_descriptor_is_well_formed() {
+        let cfg = unhex(CONFIG_DESC_HEX);
+        assert_eq!(u16::from_le_bytes([cfg[2], cfg[3]]) as usize, cfg.len(), "wTotalLength");
+        // дескриптори йдуть впритул: сума bLength = вся довжина
+        let mut i = 0;
+        while i < cfg.len() {
+            assert!(cfg[i] >= 2, "нульова/завелика довжина дескриптора на {i}");
+            i += cfg[i] as usize;
+        }
+        assert_eq!(i, cfg.len());
+        assert!(cfg.windows(HID_DESC.len()).any(|w| w == HID_DESC), "HID-дескриптор усередині конфігурації");
+    }
+
+    #[test]
+    fn hid_report_descriptor_length_matches() {
+        let rep = unhex(HID_REPORT_DESC_HEX);
+        assert_eq!(u16::from_le_bytes([HID_DESC[7], HID_DESC[8]]) as usize, rep.len());
+    }
+
+    #[test]
+    fn device_descriptor_is_dualsense() {
+        assert_eq!(DEVICE_DESC[0] as usize, DEVICE_DESC.len());
+        assert_eq!(u16::from_le_bytes([DEVICE_DESC[8], DEVICE_DESC[9]]), VID);
+        assert_eq!(u16::from_le_bytes([DEVICE_DESC[10], DEVICE_DESC[11]]), PID);
+    }
+
+    #[test]
+    fn device_struct_layout() {
+        let v = device_struct("1-3");
+        assert_eq!(v.len(), 312);
+        assert!(v[..256].starts_with(b"/sys/devices/ds5bridge/1-3"));
+        assert_eq!(&v[256..259], b"1-3");
+        assert_eq!(u32::from_be_bytes(v[288..292].try_into().unwrap()), 1, "busnum");
+        assert_eq!(u32::from_be_bytes(v[292..296].try_into().unwrap()), 4, "devnum = порт + 1");
+        assert_eq!(u16::from_be_bytes([v[300], v[301]]), VID);
+        assert_eq!(u16::from_be_bytes([v[302], v[303]]), PID);
+    }
+
+    #[test]
+    fn ret_submit_header() {
+        let v = ret_submit(0x11223344, -32, &[9, 8, 7], 3, 0, &[], 0);
+        assert_eq!(v.len(), 48 + 3);
+        assert_eq!(u32::from_be_bytes(v[0..4].try_into().unwrap()), RET_SUBMIT);
+        assert_eq!(u32::from_be_bytes(v[4..8].try_into().unwrap()), 0x11223344);
+        assert_eq!(i32::from_be_bytes(v[20..24].try_into().unwrap()), EPIPE);
+        assert_eq!(i32::from_be_bytes(v[24..28].try_into().unwrap()), 3);
+        assert_eq!(&v[48..], &[9, 8, 7]);
+    }
+
+    #[test]
+    fn iso_descriptors_parse() {
+        let mut iso = vec![0u8; 32];
+        iso[0..4].copy_from_slice(&0u32.to_be_bytes());
+        iso[4..8].copy_from_slice(&192u32.to_be_bytes());
+        iso[16..20].copy_from_slice(&192u32.to_be_bytes());
+        iso[20..24].copy_from_slice(&196u32.to_be_bytes());
+        assert_eq!(Session::iso_descs(&iso, 2), vec![(0, 192), (192, 196)]);
+        assert!(Session::iso_descs(&iso, -1).is_empty());
+    }
+}

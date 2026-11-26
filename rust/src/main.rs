@@ -241,6 +241,18 @@ fn parse_args() -> Result<Args> {
     Ok(a)
 }
 
+/// Розмір логу, після якого він переїжджає в *_old.txt і починається заново.
+const LOG_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+/// logs\bridge_log.txt + "prev" → logs\bridge_log_prev.txt
+fn log_sibling(p: &std::path::Path, suffix: &str) -> PathBuf {
+    p.with_file_name(format!(
+        "{}_{suffix}.{}",
+        p.file_stem().and_then(|x| x.to_str()).unwrap_or("log"),
+        p.extension().and_then(|x| x.to_str()).unwrap_or("txt")
+    ))
+}
+
 /// Папка моста (data\, logs\). Задачі з правами адміністратора запускають захищену копію exe
 /// з Program Files — вона бере справжню папку з файлу поруч із собою (див. elevate.rs).
 fn base_dir() -> PathBuf {
@@ -388,11 +400,7 @@ fn main() {
         }
         // попередній запуск — у *_prev.txt (щоб новий запуск його не затер)
         if p.exists() {
-            let prev = p.with_file_name(format!(
-                "{}_prev.{}",
-                p.file_stem().and_then(|x| x.to_str()).unwrap_or("log"),
-                p.extension().and_then(|x| x.to_str()).unwrap_or("txt")
-            ));
+            let prev = log_sibling(p, "prev");
             let _ = std::fs::remove_file(&prev);
             let _ = std::fs::rename(p, &prev);
         }
@@ -402,11 +410,23 @@ fn main() {
     let (ltx, lrx) = std::sync::mpsc::channel::<String>();
     {
         let mut file = file;
+        let path = log_path.clone();
         std::thread::spawn(move || {
+            let mut written = 0u64;
             while let Ok(line) = lrx.recv() {
                 // файл — першим: він не блокується, на відміну від консолі
                 if let Some(f) = file.as_mut() {
                     let _ = f.write_all(line.as_bytes());
+                    written += line.len() as u64;
+                }
+                // довгий сеанс (тижні в треї): лог не росте без меж — старша половина в *_old.txt
+                if written >= LOG_MAX_BYTES && file.is_some() {
+                    drop(file.take()); // закрити, щоб Windows дала перейменувати
+                    let old = log_sibling(&path, "old");
+                    let _ = std::fs::remove_file(&old);
+                    let _ = std::fs::rename(&path, &old);
+                    file = std::fs::File::create(&path).ok();
+                    written = 0;
                 }
                 if !gui {
                     let _ = std::io::stdout().write_all(line.as_bytes());
@@ -880,4 +900,16 @@ async fn run_bt_test(args: Args) -> Result<()> {
     tokio::time::sleep(Duration::from_millis(300)).await;
     host.shutdown();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_sibling_names() {
+        let p = std::path::Path::new("logs").join("bridge_log.txt");
+        assert_eq!(log_sibling(&p, "prev"), std::path::Path::new("logs").join("bridge_log_prev.txt"));
+        assert_eq!(log_sibling(&p, "old"), std::path::Path::new("logs").join("bridge_log_old.txt"));
+    }
 }

@@ -92,3 +92,43 @@ mod tests {
         assert_eq!(c, !h);
     }
 }
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+
+    #[test]
+    fn seal_then_crc_ok() {
+        let mut r = vec![0x31u8; 78];
+        seal(OUT_SEED, &mut r);
+        assert!(crc_ok(OUT_SEED, &r));
+        assert!(!crc_ok(IN_SEED, &r), "інший seed — інша CRC");
+        r[10] ^= 1;
+        assert!(!crc_ok(OUT_SEED, &r), "зіпсований байт має ламати CRC");
+    }
+
+    #[test]
+    fn crc_ok_rejects_too_short() {
+        assert!(!crc_ok(IN_SEED, &[1, 2, 3, 4]));
+    }
+
+    #[test]
+    fn lightbar_report_layout() {
+        let r = lightbar_report(0x13, (1, 2, 3), 0x04, true);
+        assert_eq!(r.len(), 78);
+        assert_eq!(r[0], 0x31);
+        assert_eq!(r[1], 0x30, "лічильник — молодші 4 біти seq у старшому півбайті");
+        assert_eq!(r[2], 0x10);
+        assert_eq!(r[46], 0x04, "індикатори гравця");
+        assert_eq!(&r[47..50], &[1, 2, 3], "колір лайтбара");
+        assert!(crc_ok(OUT_SEED, &r));
+    }
+
+    #[test]
+    fn dualsense_detection() {
+        assert!(is_dualsense(DUALSENSE_COD, None));
+        assert!(is_dualsense(0, Some("Wireless Controller")));
+        assert!(is_dualsense(0, Some("DualSense Edge Wireless Controller")));
+        assert!(!is_dualsense(0x240404, Some("Headphones")));
+    }
+}

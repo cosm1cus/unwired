@@ -1114,3 +1114,27 @@ fn eir_name(mut eir: &[u8]) -> Option<String> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eir_name_finds_complete_or_short_name() {
+        assert_eq!(eir_name(&[0x05, 0x09, b'A', b'B', b'C', b'D', 0x00]).as_deref(), Some("ABCD"));
+        // спершу інший запис (прапорці), далі коротке ім'я
+        assert_eq!(eir_name(&[0x02, 0x01, 0x06, 0x03, 0x08, b'D', b'S']).as_deref(), Some("DS"));
+    }
+
+    #[test]
+    fn eir_name_handles_truncated_or_empty() {
+        assert_eq!(eir_name(&[0x09, 0x09, b'A']), None, "довжина більша за дані");
+        assert_eq!(eir_name(&[0x00, 0x09]), None);
+        assert_eq!(eir_name(&[]), None);
+    }
+
+    #[test]
+    fn class_of_device_little_endian() {
+        assert_eq!(cod(&[0x08, 0x25, 0x00]), crate::ds5::DUALSENSE_COD);
+    }
+}
