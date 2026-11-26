@@ -1,0 +1,991 @@
+//! Вимірювач хаптики: програє тестові сигнали на аудіопристрій «DualSense» у Windows і пише
+//! акселерометр геймпада (HID). Для кабелю й для моста шлях у Windows однаковий, тож записи
+//! можна порівнювати напряму.
+//!
+//!   ds5-bridge.exe --measure usb       геймпад по кабелю, міст вимкнено
+//!   ds5-bridge.exe --measure bt        через міст (кабель від'єднано)
+//!   ds5-bridge.exe --record-game 30    записати хаптику гри по кабелю (loopback) → logs\measure\game.wav
+//!
+//! Результат: logs\measure\<мітка>\{imu.csv, play.csv, segments.csv, info.txt}
+
+use anyhow::{bail, Context, Result};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const SR: f32 = 48_000.0;
+
+fn out_dir() -> PathBuf {
+    crate::base_dir().join("logs").join("measure")
+}
+
+/// Тестова послідовність: (кадри [spkL, spkR, hapL, hapR] у -1..1, сегменти).
+struct Seq {
+    frames: Vec<[f32; 4]>,
+    segs: Vec<(usize, usize, String)>,
+}
+
+impl Seq {
+    fn silence(&mut self, sec: f32) {
+        self.frames.extend(std::iter::repeat_n([0.0; 4], (sec * SR) as usize));
+    }
+    /// Додати сигнал (лише хаптичні канали) і запам'ятати сегмент.
+    fn add(&mut self, name: String, l: bool, r: bool, sig: impl IntoIterator<Item = f32>) {
+        let a = self.frames.len();
+        for v in sig {
+            self.frames.push([0.0, 0.0, if l { v } else { 0.0 }, if r { v } else { 0.0 }]);
+        }
+        self.segs.push((a, self.frames.len(), name));
+    }
+}
+
+fn db(x: f32) -> f32 {
+    10f32.powf(x / 20.0)
+}
+
+/// Клік: 2 періоди синуса з вікном Ганна.
+fn click(f: f32, amp: f32) -> Vec<f32> {
+    let n = (2.0 / f * SR) as usize;
+    (0..n)
+        .map(|i| {
+            let w = 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / n as f32).cos();
+            amp * w * (2.0 * std::f32::consts::PI * f * i as f32 / SR).sin()
+        })
+        .collect()
+}
+
+/// Тональний сплеск з плавними краями (10 мс).
+fn burst(f: f32, amp: f32, sec: f32) -> Vec<f32> {
+    let n = (sec * SR) as usize;
+    let fade = (0.010 * SR) as usize;
+    (0..n)
+        .map(|i| {
+            let e = (i.min(n - 1 - i) as f32 / fade as f32).min(1.0);
+            amp * e * (2.0 * std::f32::consts::PI * f * i as f32 / SR).sin()
+        })
+        .collect()
+}
+
+/// Згасаючий «тик», як у меню: 8 мс атаки-спаду, несуча f.
+fn tick(f: f32, amp: f32) -> Vec<f32> {
+    let n = (0.040 * SR) as usize;
+    (0..n)
+        .map(|i| {
+            let t = i as f32 / SR;
+            amp * (-t / 0.008).exp() * (2.0 * std::f32::consts::PI * f * t).sin()
+        })
+        .collect()
+}
+
+fn noise(amp: f32, sec: f32, seed: &mut u32) -> Vec<f32> {
+    (0..(sec * SR) as usize)
+        .map(|_| {
+            *seed ^= *seed << 13;
+            *seed ^= *seed >> 17;
+            *seed ^= *seed << 5;
+            amp * ((*seed as f32 / u32::MAX as f32) * 2.0 - 1.0)
+        })
+        .collect()
+}
+
+fn build_sequence(game: Option<Vec<[f32; 4]>>) -> Seq {
+    let mut s = Seq { frames: Vec::new(), segs: Vec::new() };
+    s.silence(2.0);
+    // синхро-імпульс
+    s.add("sync".into(), true, true, click(150.0, 0.9));
+    s.silence(1.5);
+
+    // 1) кліки 150 Гц від 0 до -54 дБ: де губляться тихі деталі
+    for d in (0..=54).step_by(6) {
+        for k in 0..5 {
+            s.add(format!("click150 -{d}dB #{k}"), true, true, click(150.0, 0.9 * db(-(d as f32))));
+            s.silence(0.35);
+        }
+        s.silence(0.3);
+    }
+    // 2) тики меню на різних несучих
+    for f in [80.0, 150.0, 250.0, 400.0, 700.0] {
+        for k in 0..4 {
+            s.add(format!("tick{f} #{k}"), true, true, tick(f, 0.8));
+            s.silence(0.35);
+        }
+    }
+    s.silence(0.5);
+    // 3) тональні сплески: частотна характеристика
+    for f in [30.0, 50.0, 80.0, 120.0, 160.0, 200.0, 250.0, 320.0, 400.0, 500.0, 650.0, 800.0, 1000.0, 1300.0] {
+        s.add(format!("tone{f}"), true, true, burst(f, db(-12.0), 0.35));
+        s.silence(0.45);
+    }
+    // 4) гострі імпульси (1 мс прямокутник)
+    for k in 0..5 {
+        s.add(format!("pulse1ms #{k}"), true, true, std::iter::repeat_n(0.9, 48));
+        s.silence(0.4);
+    }
+    // 5) лівий / правий
+    for (name, l, r) in [("left", true, false), ("right", false, true)] {
+        for k in 0..3 {
+            s.add(format!("{name} #{k}"), l, r, burst(160.0, db(-6.0), 0.12));
+            s.silence(0.3);
+        }
+    }
+    // 6) тиха «текстура» (шум): -30 / -40 / -50 дБ
+    let mut seed = 0x1234_5678u32;
+    for d in [30, 40, 50] {
+        s.add(format!("noise -{d}dB"), true, true, noise(db(-(d as f32)), 1.0, &mut seed));
+        s.silence(0.5);
+    }
+    // 7) тест втрат: 120 однакових тиків 150 Гц (-6 дБ) кожні 0.2 с — частка зниклих
+    for k in 0..120 {
+        s.add(format!("loss #{k}"), true, true, tick(150.0, 0.5));
+        s.silence(0.2 - 0.040);
+    }
+    s.silence(0.5);
+    // 8) фрагмент з гри
+    if let Some(g) = game {
+        s.silence(0.5);
+        let a = s.frames.len();
+        s.frames.extend(g.into_iter().map(|f| [0.0, 0.0, f[2], f[3]]));
+        s.segs.push((a, s.frames.len(), "game".into()));
+    }
+    s.silence(1.5);
+    s
+}
+
+/// Мікрофон для виміру: за частиною назви (`--mic …`), інакше мікрофон Windows за замовчуванням,
+/// але не DualSense (у нього різна обробка по кабелю й по BT, і по BT він вантажить радіо).
+fn find_input(want: Option<&str>) -> Option<cpal::Device> {
+    let host = cpal::default_host();
+    let all: Vec<cpal::Device> = host.input_devices().ok()?.collect();
+    println!("  Мікрофони у Windows:");
+    for d in &all {
+        println!("    - {d}");
+    }
+    // за замовчуванням — USB-гарнітура (наш вимірювальний мікрофон), але не DualSense
+    let w = want.unwrap_or("usb headset").to_lowercase();
+    if let Some(i) = all
+        .iter()
+        .position(|d| { let n = d.to_string(); n.to_lowercase().contains(&w) && !n.contains("DualSense") })
+    {
+        return Some(all.into_iter().nth(i).unwrap());
+    }
+    if want.is_some() {
+        return None;
+    }
+    println!("  !! «USB Headset» не знайдено — беру мікрофон Windows за замовчуванням");
+    if let Some(d) = host.default_input_device() {
+        if !d.to_string().contains("DualSense") {
+            return Some(d);
+        }
+    }
+    all.into_iter().find(|d| !d.to_string().contains("DualSense"))
+}
+
+/// Мікрофон геймпада: усі семпли + коли прийшов кожен колбек (для вирівнювання в часі).
+struct Mic {
+    stream: cpal::Stream,
+    data: Arc<Mutex<Vec<f32>>>,
+    times: Arc<Mutex<Vec<(u64, u64)>>>,
+    ch: usize,
+    rate: u32,
+    name: String,
+}
+
+impl Mic {
+    fn start(t0: Instant, want: Option<&str>) -> Result<Mic> {
+        let dev = find_input(want).context("мікрофон не знайдено")?;
+        let cfg = dev.default_input_config()?;
+        let ch = cfg.channels() as usize;
+        let rate = cfg.sample_rate();
+        let data = Arc::new(Mutex::new(Vec::with_capacity(rate as usize * ch * 120)));
+        let times = Arc::new(Mutex::new(Vec::new()));
+        let (d2, t2) = (data.clone(), times.clone());
+        let stream = dev.build_input_stream::<f32, _, _>(
+            cfg.config(),
+            move |x: &[f32], _| {
+                let now = t0.elapsed().as_micros() as u64;
+                let mut d = d2.lock().unwrap();
+                t2.lock().unwrap().push((now, (d.len() / ch) as u64));
+                d.extend_from_slice(x);
+            },
+            |e| println!("  !! мікрофон: {e}"),
+            None,
+        )?;
+        stream.play()?;
+        Ok(Mic { stream, data, times, ch, rate, name: dev.to_string() })
+    }
+
+    fn finish(self, dir: &Path) -> Result<usize> {
+        drop(self.stream);
+        let d = self.data.lock().unwrap();
+        write_wav(&dir.join("mic.wav"), self.ch, self.rate, &d)?;
+        let mut f = std::io::BufWriter::new(std::fs::File::create(dir.join("mic_times.csv"))?);
+        writeln!(f, "host_us,frame")?;
+        for (t, n) in self.times.lock().unwrap().iter() {
+            writeln!(f, "{t},{n}")?;
+        }
+        Ok(d.len() / self.ch)
+    }
+}
+
+fn write_wav(p: &Path, ch: usize, rate: u32, x: &[f32]) -> Result<()> {
+    let mut f = std::io::BufWriter::new(std::fs::File::create(p)?);
+    let data_len = (x.len() * 2) as u32;
+    f.write_all(b"RIFF")?;
+    f.write_all(&(36 + data_len).to_le_bytes())?;
+    f.write_all(b"WAVEfmt ")?;
+    f.write_all(&16u32.to_le_bytes())?;
+    f.write_all(&1u16.to_le_bytes())?;
+    f.write_all(&(ch as u16).to_le_bytes())?;
+    f.write_all(&rate.to_le_bytes())?;
+    f.write_all(&(rate * ch as u32 * 2).to_le_bytes())?;
+    f.write_all(&((ch * 2) as u16).to_le_bytes())?;
+    f.write_all(&16u16.to_le_bytes())?;
+    f.write_all(b"data")?;
+    f.write_all(&data_len.to_le_bytes())?;
+    for v in x {
+        f.write_all(&((v.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes())?;
+    }
+    Ok(())
+}
+
+fn find_output() -> Result<cpal::Device> {
+    let host = cpal::default_host();
+    let mut names = Vec::new();
+    for d in host.output_devices()? {
+        let n = d.to_string();
+        if n.contains("DualSense") {
+            return Ok(d);
+        }
+        names.push(n);
+    }
+    bail!("аудіопристрій DualSense не знайдено. Є: {}", names.join(" | "))
+}
+
+/// Читає HID-інпут DualSense (USB-формат 0x01) у фоні.
+struct Imu {
+    stop: Arc<AtomicBool>,
+    rows: Arc<Mutex<Vec<(u64, [u8; 64])>>>,
+    th: Option<std::thread::JoinHandle<()>>,
+    name: String,
+}
+
+impl Imu {
+    fn start(t0: Instant) -> Result<Imu> {
+        let api = hidapi::HidApi::new().context("HID")?;
+        let found: Vec<_> = api
+            .device_list()
+            .filter(|d| d.vendor_id() == 0x054C && matches!(d.product_id(), 0x0CE6 | 0x0DF2))
+            .collect();
+        if found.is_empty() {
+            bail!("HID DualSense не знайдено (підключіть кабель або запустіть міст)");
+        }
+        if found.len() > 1 {
+            println!("  Увага: знайдено {} HID DualSense — беру перший. Краще лишити один.", found.len());
+        }
+        let info = found[0];
+        let name = format!(
+            "{} {} ({:04x}:{:04x})",
+            info.manufacturer_string().unwrap_or(""),
+            info.product_string().unwrap_or(""),
+            info.vendor_id(),
+            info.product_id()
+        );
+        let dev = info.open_device(&api).context("відкрити HID DualSense")?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let rows = Arc::new(Mutex::new(Vec::with_capacity(200_000)));
+        let (s2, r2) = (stop.clone(), rows.clone());
+        let th = std::thread::spawn(move || {
+            crate::driver::tune_process();
+            let mut buf = [0u8; 128];
+            while !s2.load(Ordering::Relaxed) {
+                match dev.read_timeout(&mut buf, 50) {
+                    Ok(n) if n >= 64 && buf[0] == 0x01 => {
+                        let t = t0.elapsed().as_micros() as u64;
+                        let mut r = [0u8; 64];
+                        r.copy_from_slice(&buf[..64]);
+                        r2.lock().unwrap().push((t, r));
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        println!("  !! HID: {e}");
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            }
+        });
+        Ok(Imu { stop, rows, th: Some(th), name })
+    }
+
+    fn finish(mut self) -> Vec<(u64, [u8; 64])> {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.th.take() {
+            let _ = t.join();
+        }
+        std::mem::take(&mut self.rows.lock().unwrap())
+    }
+}
+
+fn read_wav4(p: &Path) -> Result<Vec<[f32; 4]>> {
+    let b = std::fs::read(p)?;
+    if b.len() < 44 || &b[0..4] != b"RIFF" {
+        bail!("не WAV");
+    }
+    // шукаємо fmt і data
+    let mut i = 12;
+    let (mut ch, mut bits, mut data) = (0u16, 0u16, None);
+    while i + 8 <= b.len() {
+        let id = &b[i..i + 4];
+        let len = u32::from_le_bytes(b[i + 4..i + 8].try_into().unwrap()) as usize;
+        if id == b"fmt " {
+            ch = u16::from_le_bytes([b[i + 10], b[i + 11]]);
+            bits = u16::from_le_bytes([b[i + 22], b[i + 23]]);
+        } else if id == b"data" {
+            data = Some(&b[i + 8..(i + 8 + len).min(b.len())]);
+        }
+        i += 8 + len + (len & 1);
+    }
+    let d = data.context("немає data")?;
+    if ch != 4 || bits != 16 {
+        bail!("очікую 4 канали 16 біт, а маю {ch} × {bits}");
+    }
+    Ok(d.chunks_exact(8)
+        .map(|f| {
+            let s = |k: usize| i16::from_le_bytes([f[2 * k], f[2 * k + 1]]) as f32 / 32768.0;
+            [s(0), s(1), s(2), s(3)]
+        })
+        .collect())
+}
+
+pub fn run(label: &str, mic_want: Option<&str>) -> Result<()> {
+    let dir = out_dir().join(label);
+    std::fs::create_dir_all(&dir)?;
+    println!("Вимірювання хаптики «{label}»");
+    println!("  Покладіть геймпад на килимок кнопками догори, мікрофон ПК — впритул до лівої ручки,");
+    println!("  в обох прогонах однаково. Не торкайтесь до кінця (~1.5 хв), у кімнаті тихо.");
+    println!("  Гучність «DualSense» у Windows має бути 100%, як і сила хаптики в мості.\n");
+
+    let dev = find_output()?;
+    let cfg = dev.default_output_config()?;
+    let ch = cfg.channels() as usize;
+    let rate = cfg.sample_rate();
+    println!("  Аудіо: {dev} — {ch} канали, {rate} Гц, {:?}", cfg.sample_format());
+    if ch != 4 || rate != 48_000 {
+        bail!("очікую 4 канали 48 кГц (як у DualSense), а маю {ch} × {rate}");
+    }
+    let game_path = out_dir().join("game.wav");
+    let game = if game_path.exists() {
+        match read_wav4(&game_path) {
+            Ok(g) => {
+                println!("  + фрагмент гри: {} с", g.len() as f32 / SR);
+                Some(g)
+            }
+            Err(e) => {
+                println!("  !! game.wav: {e} — пропускаю");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let seq = build_sequence(game);
+    let total = seq.frames.len();
+    println!("  Тривалість: {:.0} с\n", total as f32 / SR);
+
+    let t0 = Instant::now();
+    let imu = Imu::start(t0)?;
+    println!("  HID: {}", imu.name);
+    let mic = match Mic::start(t0, mic_want) {
+        Ok(m) => {
+            println!("  Пишу з мікрофона: {} — {} к., {} Гц", m.name, m.ch, m.rate);
+            Some(m)
+        }
+        Err(e) => {
+            println!("  !! {e} — пишу лише акселерометр");
+            None
+        }
+    };
+    std::thread::sleep(Duration::from_millis(500));
+
+    let frames = Arc::new(seq.frames);
+    let pos = Arc::new(AtomicU64::new(0));
+    let play_log: Arc<Mutex<Vec<(u64, u64, u64)>>> = Arc::new(Mutex::new(Vec::new()));
+    let (f2, p2, l2) = (frames.clone(), pos.clone(), play_log.clone());
+    let stream = dev.build_output_stream::<f32, _, _>(
+        cfg.config(),
+        move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+            let now = t0.elapsed().as_micros() as u64;
+            let ts = info.timestamp();
+            let lat = ts.playback.saturating_duration_since(ts.callback).as_micros() as u64;
+            let p = p2.load(Ordering::Relaxed) as usize;
+            l2.lock().unwrap().push((now, p as u64, lat));
+            let mut k = p;
+            for fr in data.chunks_exact_mut(4) {
+                let s = f2.get(k).copied().unwrap_or([0.0; 4]);
+                fr.copy_from_slice(&s);
+                k += 1;
+            }
+            p2.store(k as u64, Ordering::Relaxed);
+        },
+        |e| println!("  !! аудіо: {e}"),
+        None,
+    )?;
+    stream.play()?;
+    let mut last = 0;
+    loop {
+        let p = pos.load(Ordering::Relaxed) as usize;
+        if p >= total {
+            break;
+        }
+        let sec = p / 48_000;
+        if sec / 5 != last {
+            last = sec / 5;
+            print!("\r  {:>3} / {:.0} с ", sec, total as f32 / SR);
+            let _ = std::io::stdout().flush();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(800));
+    drop(stream);
+    let rows = imu.finish();
+    let mic_info = match mic {
+        Some(m) => {
+            let name = m.name.clone();
+            let n = m.finish(&dir)?;
+            println!("  Мікрофон: {:.1} с", n as f32 / SR);
+            format!("{name}, {n} frames")
+        }
+        None => "none".into(),
+    };
+    println!("\r  Готово: {} звітів інпуту за {:.1} с", rows.len(), t0.elapsed().as_secs_f32());
+
+    // запис
+    let mut f = std::io::BufWriter::new(std::fs::File::create(dir.join("imu.csv"))?);
+    writeln!(f, "host_us,sensor_ts,seq,gx,gy,gz,ax,ay,az")?;
+    for (t, r) in &rows {
+        let i16_at = |i: usize| i16::from_le_bytes([r[i], r[i + 1]]);
+        let ts = u32::from_le_bytes([r[28], r[29], r[30], r[31]]);
+        writeln!(
+            f,
+            "{t},{ts},{},{},{},{},{},{},{}",
+            r[7],
+            i16_at(16),
+            i16_at(18),
+            i16_at(20),
+            i16_at(22),
+            i16_at(24),
+            i16_at(26)
+        )?;
+    }
+    drop(f);
+    let mut f = std::io::BufWriter::new(std::fs::File::create(dir.join("play.csv"))?);
+    writeln!(f, "host_us,frame,est_latency_us")?;
+    for (t, p, l) in play_log.lock().unwrap().iter() {
+        writeln!(f, "{t},{p},{l}")?;
+    }
+    drop(f);
+    let mut f = std::io::BufWriter::new(std::fs::File::create(dir.join("segments.csv"))?);
+    writeln!(f, "start_frame,end_frame,name")?;
+    for (a, b, n) in &seq.segs {
+        writeln!(f, "{a},{b},{n}")?;
+    }
+    drop(f);
+    std::fs::write(
+        dir.join("info.txt"),
+        format!(
+            "label={label}\naudio={dev}\nhid={}\nreports={}\nmic={mic_info}\n",
+            imu_name_hint(&rows),
+            rows.len()
+        ),
+    )?;
+    println!("  Записано в {}", dir.display());
+    Ok(())
+}
+
+fn imu_name_hint(rows: &[(u64, [u8; 64])]) -> String {
+    if rows.len() < 2 {
+        return "?".into();
+    }
+    let dur = (rows[rows.len() - 1].0 - rows[0].0) as f64 / 1e6;
+    format!("{:.0} reports/s", rows.len() as f64 / dur)
+}
+
+/// Записати те, що гра шле на DualSense (WASAPI loopback), у logs\measure\game.wav.
+pub fn record_game(sec: u64) -> Result<()> {
+    let dev = find_output()?;
+    let cfg = dev.default_output_config()?;
+    let ch = cfg.channels() as usize;
+    if ch != 4 || cfg.sample_rate() != 48_000 {
+        bail!("очікую 4 канали 48 кГц, а маю {ch} × {}", cfg.sample_rate());
+    }
+    println!("Запис хаптики гри з «{dev}» ({sec} с). Грайте / клацайте меню — запис почнеться з першого сигналу.");
+    let buf: Arc<Mutex<Vec<[f32; 4]>>> = Arc::new(Mutex::new(Vec::new()));
+    let started = Arc::new(AtomicBool::new(false));
+    let (b2, s2) = (buf.clone(), started.clone());
+    let stream = dev.build_input_stream::<f32, _, _>(
+        cfg.config(),
+        move |data: &[f32], _| {
+            let mut b = b2.lock().unwrap();
+            for fr in data.chunks_exact(4) {
+                if !s2.load(Ordering::Relaxed) {
+                    if fr[2].abs() + fr[3].abs() < 1e-4 {
+                        continue;
+                    }
+                    s2.store(true, Ordering::Relaxed);
+                }
+                b.push([fr[0], fr[1], fr[2], fr[3]]);
+            }
+        },
+        |e| println!("  !! аудіо: {e}"),
+        None,
+    )?;
+    stream.play()?;
+    while buf.lock().unwrap().len() < sec as usize * 48_000 {
+        std::thread::sleep(Duration::from_millis(200));
+        let n = buf.lock().unwrap().len();
+        print!("\r  {:.1} / {sec} с ", n as f32 / SR);
+        let _ = std::io::stdout().flush();
+    }
+    drop(stream);
+    let b = buf.lock().unwrap();
+    let dir = out_dir();
+    std::fs::create_dir_all(&dir)?;
+    let p = dir.join("game.wav");
+    let flat: Vec<f32> = b.iter().flatten().copied().collect();
+    write_wav(&p, 4, 48_000, &flat)?;
+    println!("\n  Записано {} ({:.1} с)", p.display(), b.len() as f32 / SR);
+    Ok(())
+}
+
+/// Кілька вимірів підряд з різним буфером геймпада. Міст має працювати й бути підключеним:
+/// профіль він підхоплює з data\live_profile.txt без перезапуску.
+pub fn sweep() -> Result<()> {
+    let profiles: [(&str, u8, &str); 5] =
+        [("l48", 48, "lock"), ("l56", 56, "lock"), ("l64", 64, "lock"), ("t48", 48, "timer"), ("l56b", 56, "lock")];
+    let f = crate::base_dir().join("data").join("live_profile.txt");
+    println!("Серія вимірів: {} профілів по ~1.7 хв. Міст має бути запущений, геймпад підключений.\n", profiles.len());
+    for (i, (name, buf, send)) in profiles.iter().enumerate() {
+        println!("=== {}/{}: буфер геймпада {buf}, відправка {send} ===", i + 1, profiles.len());
+        std::fs::write(&f, format!("buffer={buf} jitter=2 send={send}\n"))?;
+        std::thread::sleep(Duration::from_secs(4));
+        run(&format!("sw-{name}"), None)?;
+        println!();
+    }
+    std::fs::write(&f, "buffer=48 jitter=2 send=timer\n")?;
+    std::thread::sleep(Duration::from_secs(2));
+    let _ = std::fs::remove_file(&f);
+    println!("Усе. Повернуто буфер 48 і відправку за таймером.");
+    Ok(())
+}
+
+// ============================================================================ автотест
+//
+//   ds5-bridge.exe --suite      (міст запущений, геймпад підключений, мікрофон ПК поруч)
+//
+// По черзі вмикає режими моста (через data\live_profile.txt), у кожному: вмикає мікрофон
+// геймпада, програє 100 тиків хаптики й дзвіночок на динамік, пише мікрофоном ПК і бере
+// лічильники моста з data\live_stats.json. Підсумок — logs\suite\<час>\report.txt.
+
+fn stamp() -> String {
+    #[cfg(windows)]
+    unsafe {
+        let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = std::mem::zeroed();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
+        format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+    }
+    #[cfg(not(windows))]
+    {
+        format!("{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs())
+    }
+}
+
+/// Лічильники першого підключеного слота з data\live_stats.json.
+fn bridge_stats() -> Result<(f64, serde_json::Value)> {
+    // файл перезаписується щосекунди — кілька спроб
+    let mut last = None;
+    for _ in 0..5 {
+        match bridge_stats_once() {
+            Ok(v) => return Ok(v),
+            Err(e) => last = Some(e),
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    Err(last.unwrap())
+}
+
+fn bridge_stats_once() -> Result<(f64, serde_json::Value)> {
+    let p = crate::base_dir().join("data").join("live_stats.json");
+    let age = std::fs::metadata(&p)?.modified()?.elapsed().unwrap_or_default();
+    if age > Duration::from_secs(5) {
+        bail!("міст не оновлює статистику (запущений? геймпад підключено?)");
+    }
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p)?)?;
+    let slot = v["slots"].get(0).cloned().context("жоден геймпад не підключено до моста")?;
+    Ok((v["t"].as_f64().unwrap_or(0.0), slot))
+}
+
+fn stat(v: &serde_json::Value, k: &str) -> f64 {
+    v["stats"][k].as_f64().unwrap_or(0.0)
+}
+
+/// Послідовність одного прогону: синхро, 100 тиків, дзвіночок на динамік.
+fn suite_sequence() -> (Vec<[f32; 4]>, Vec<usize>, (usize, usize)) {
+    let mut s = Seq { frames: Vec::new(), segs: Vec::new() };
+    s.silence(1.5);
+    s.add("sync".into(), true, true, click(150.0, 0.9));
+    s.silence(1.0);
+    let mut ticks = Vec::new();
+    for k in 0..100 {
+        ticks.push(s.frames.len());
+        s.add(format!("tick #{k}"), true, true, tick(150.0, 0.5));
+        s.silence(0.2 - 0.040);
+    }
+    s.silence(2.5); // > 2 с тиші: у режимі Auto міст має перейти на «лише хаптику»
+    let a = s.frames.len();
+    for f in [660.0f32, 880.0] {
+        let n = (0.28 * SR) as usize;
+        for i in 0..n {
+            let e = (i.min(n - 1 - i) as f32 / 240.0).min(1.0);
+            let v = 0.3 * e * (2.0 * std::f32::consts::PI * f * i as f32 / SR).sin();
+            s.frames.push([v, v, 0.0, 0.0]);
+        }
+    }
+    let b = s.frames.len();
+    s.silence(1.5);
+    (s.frames, ticks, (a, b))
+}
+
+/// Програти кадри на DualSense; повертає (host_us колбека, кадр) для кожного колбека.
+fn play_frames(dev: &cpal::Device, cfg: &cpal::SupportedStreamConfig, frames: Vec<[f32; 4]>, t0: Instant) -> Result<Vec<(f64, f64)>> {
+    let total = frames.len();
+    let frames = Arc::new(frames);
+    let pos = Arc::new(AtomicU64::new(0));
+    let log: Arc<Mutex<Vec<(f64, f64)>>> = Arc::new(Mutex::new(Vec::new()));
+    let (f2, p2, l2) = (frames.clone(), pos.clone(), log.clone());
+    let stream = dev.build_output_stream::<f32, _, _>(
+        cfg.config(),
+        move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+            let now = t0.elapsed().as_micros() as f64;
+            let p = p2.load(Ordering::Relaxed) as usize;
+            l2.lock().unwrap().push((now, p as f64));
+            let mut k = p;
+            for fr in data.chunks_exact_mut(4) {
+                fr.copy_from_slice(&f2.get(k).copied().unwrap_or([0.0; 4]));
+                k += 1;
+            }
+            p2.store(k as u64, Ordering::Relaxed);
+        },
+        |e| println!("  !! аудіо: {e}"),
+        None,
+    )?;
+    stream.play()?;
+    while (pos.load(Ordering::Relaxed) as usize) < total {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(600));
+    drop(stream);
+    let v = std::mem::take(&mut *log.lock().unwrap());
+    Ok(v)
+}
+
+/// Лінійна регресія y = a*x + b.
+fn fit(pts: &[(f64, f64)]) -> (f64, f64) {
+    let n = pts.len() as f64;
+    let (sx, sy) = pts.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0, a.1 + p.1));
+    let (mx, my) = (sx / n, sy / n);
+    let (mut num, mut den) = (0.0, 0.0);
+    for p in pts {
+        num += (p.0 - mx) * (p.1 - my);
+        den += (p.0 - mx) * (p.0 - mx);
+    }
+    let a = if den > 0.0 { num / den } else { 0.0 };
+    (a, my - a * mx)
+}
+
+struct Hp {
+    b: [f64; 3],
+    a: [f64; 2],
+}
+/// Фільтр високих частот Баттерворта 2-го порядку.
+fn highpass(fc: f64, fs: f64) -> Hp {
+    let w = (std::f64::consts::PI * fc / fs).tan();
+    let k = 1.0 / (1.0 + std::f64::consts::SQRT_2 * w + w * w);
+    Hp { b: [k, -2.0 * k, k], a: [2.0 * (w * w - 1.0) * k, (1.0 - std::f64::consts::SQRT_2 * w + w * w) * k] }
+}
+fn filt(h: &Hp, x: &[f32]) -> Vec<f32> {
+    let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+    x.iter()
+        .map(|&v| {
+            let v = v as f64;
+            let y = h.b[0] * v + h.b[1] * x1 + h.b[2] * x2 - h.a[0] * y1 - h.a[1] * y2;
+            x2 = x1;
+            x1 = v;
+            y2 = y1;
+            y1 = y;
+            y as f32
+        })
+        .collect()
+}
+
+struct PhaseResult {
+    name: String,
+    secs: f64,
+    buttons: f64,
+    mic_pkts: f64,
+    mic_lost: f64,
+    ds_mic_level: f64,
+    full_pkts: f64,
+    hap_pkts: f64,
+    bridge_drops: f64,
+    lock_late: f64,
+    bridge_lat: Option<f64>,
+    lost_ticks: usize,
+    lat_ms: f64,
+    lat_spread: f64,
+    chime_snr: f64,
+    chime_head: f64,
+    tick_quality: f64,
+    gated: bool,
+}
+
+pub fn suite() -> Result<()> {
+    println!("Автотест DS5 Bridge (~1.5 хв). Не торкайтесь геймпада, мікрофон ПК — біля геймпада.\n");
+    let (_, s0) = bridge_stats()?;
+    println!("  Геймпад P{} {}", s0["slot"], s0["addr"].as_str().unwrap_or(""));
+    let settings = crate::ui::Settings::load();
+    let dir = crate::base_dir().join("logs").join("suite").join(stamp());
+    std::fs::create_dir_all(&dir)?;
+
+    let dev = find_output()?;
+    let cfg = dev.default_output_config()?;
+    if cfg.channels() != 4 || cfg.sample_rate() != 48_000 {
+        bail!("очікую DualSense 4 канали 48 кГц, а маю {} × {}", cfg.channels(), cfg.sample_rate());
+    }
+    let t0 = Instant::now();
+    let pc_mic = Mic::start(t0, None).context("мікрофон ПК")?;
+    println!("  Мікрофон ПК: {}", pc_mic.name);
+    // мікрофон геймпада: просто відкриваємо (вмикає мікрофонний трафік), рахуємо рівень
+    let ds_lvl = Arc::new(Mutex::new((0f64, 0u64)));
+    let ds_mic = {
+        let host = cpal::default_host();
+        let d = host.input_devices()?.find(|d| d.to_string().contains("DualSense")).context("мікрофон DualSense не знайдено")?;
+        let c = d.default_input_config()?;
+        let l = ds_lvl.clone();
+        let st = d.build_input_stream::<f32, _, _>(
+            c.config(),
+            move |x: &[f32], _| {
+                let mut g = l.lock().unwrap();
+                for v in x {
+                    g.0 += (*v as f64) * (*v as f64);
+                }
+                g.1 += x.len() as u64;
+            },
+            |e| println!("  !! мікрофон геймпада: {e}"),
+            None,
+        )?;
+        st.play()?;
+        println!("  Мікрофон геймпада: {d} — увімкнено");
+        st
+    };
+
+    let (frames, ticks, chime) = suite_sequence();
+    let phases = [("Always on", "always"), ("Auto", "auto")];
+    let prof = crate::base_dir().join("data").join("live_profile.txt");
+    let buf = settings.controller_buffer();
+    let mut res: Vec<(PhaseResult, Vec<(f64, f64)>)> = Vec::new();
+    let mut raw: Vec<(String, serde_json::Value, serde_json::Value, Vec<(f64, f64)>)> = Vec::new();
+    for (name, spk) in phases {
+        println!("\n=== Режим «{name}» ===");
+        std::fs::write(&prof, format!("buffer={buf} jitter=2 send=lock spk={spk}\n"))?;
+        std::thread::sleep(Duration::from_secs(4));
+        *ds_lvl.lock().unwrap() = (0.0, 0);
+        let (ta, a) = bridge_stats()?;
+        let play = play_frames(&dev, &cfg, frames.clone(), t0)?;
+        let (tb, b) = bridge_stats()?;
+        let (lv, ln) = *ds_lvl.lock().unwrap();
+        let secs = (tb - ta).max(1.0);
+        let d = |k: &str| (stat(&b, k) - stat(&a, k)) / secs;
+        let mut r = PhaseResult {
+            name: name.into(),
+            secs,
+            buttons: d("bt_in"),
+            mic_pkts: d("mic_pkts"),
+            mic_lost: stat(&b, "mic_lost") - stat(&a, "mic_lost"),
+            ds_mic_level: if ln > 0 { 10.0 * ((lv / ln as f64) + 1e-12).log10() } else { -200.0 },
+            full_pkts: d("spk_sent"),
+            hap_pkts: d("h_sent"),
+            bridge_drops: stat(&b, "h_dropped") - stat(&a, "h_dropped"),
+            lock_late: stat(&b, "lock_late") - stat(&a, "lock_late"),
+            bridge_lat: b["lat_audio_ms"].as_f64(),
+            lost_ticks: 0,
+            lat_ms: 0.0,
+            lat_spread: 0.0,
+            chime_snr: 0.0,
+            chime_head: 0.0,
+            tick_quality: 0.0,
+            gated: false,
+        };
+        println!(
+            "  кнопки {:.0}/с, мікрофон {:.0}/с (втрачено {}), повних пакетів {:.0}/с, лише хаптика {:.0}/с",
+            r.buttons, r.mic_pkts, r.mic_lost, r.full_pkts, r.hap_pkts
+        );
+        raw.push((name.into(), a, b, play.clone()));
+        r.secs = secs;
+        res.push((r, play));
+    }
+    drop(ds_mic);
+    // повертаємо налаштування користувача
+    let spk = if !settings.speaker { "off" } else if settings.speaker_auto { "auto" } else { "always" };
+    std::fs::write(&prof, format!("buffer={buf} jitter=2 send=lock spk={spk}\n"))?;
+    std::thread::sleep(Duration::from_secs(2));
+    let _ = std::fs::remove_file(&prof);
+
+    // ---- аналіз запису мікрофона ПК
+    std::thread::sleep(Duration::from_millis(300));
+    let ch = pc_mic.ch;
+    let mic_rate = pc_mic.rate as f64;
+    let mic_x: Vec<f32> = {
+        let d = pc_mic.data.lock().unwrap();
+        d.chunks_exact(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect()
+    };
+    let mic_times: Vec<(f64, f64)> = pc_mic.times.lock().unwrap().iter().map(|&(t, f)| (f as f64, t as f64)).collect();
+    let name_pc = pc_mic.name.clone();
+    pc_mic.finish(&dir)?;
+    let (ma, mb) = fit(&mic_times); // host_us = ma*frame + mb
+    let mic_f = |host_us: f64| (host_us - mb) / ma;
+    let y = filt(&highpass(40.0, mic_rate), &mic_x);
+    let w = (mic_rate / 1000.0) as usize; // 1 мс
+    let mut env = vec![0f32; y.len()];
+    {
+        let mut acc = 0f64;
+        for i in 0..y.len() {
+            acc += (y[i] as f64).powi(2);
+            if i >= w {
+                acc -= (y[i - w] as f64).powi(2);
+            }
+            env[i] = (acc.max(0.0) / w as f64).sqrt() as f32;
+        }
+    }
+    let ms = |m: f64| (m * mic_rate / 1000.0) as isize;
+    for (r, play) in res.iter_mut() {
+        let (pa, pb) = fit(play); // кадр відтворення -> host_us: інвертуємо (play: host, frame)
+        let play_host = |frame: f64| (frame - pb) / pa;
+        let tick_pos: Vec<isize> = ticks.iter().map(|&f| mic_f(play_host(f as f64)) as isize).collect();
+        // шум: 20-й перцентиль огинаючої в межах прогону
+        let lo = (tick_pos[0] - ms(500.0)).max(0) as usize;
+        let hi = ((*tick_pos.last().unwrap() + ms(500.0)) as usize).min(env.len());
+        let mut e2: Vec<f32> = env[lo..hi].to_vec();
+        e2.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        // мікрофон із гейтом дає чисту тишу — підлога не нижче −90 дБ
+        let noise = (e2[e2.len() / 5] as f64).powi(2).max(1e-9);
+        // спільна затримка: максимум суми пікових огинаючих
+        let peak_in = |s: isize, len: isize| -> f32 {
+            let a = s.max(0) as usize;
+            let b = ((s + len).max(0) as usize).min(env.len());
+            env[a.min(b)..b].iter().copied().fold(0.0, f32::max)
+        };
+        let mut best = (0f64, 0isize);
+        for l in (0..400).map(|v| v as f64) {
+            let s: f64 = tick_pos.iter().map(|&p| peak_in(p + ms(l), ms(40.0)) as f64).sum();
+            if s > best.0 {
+                best = (s, ms(l));
+            }
+        }
+        let lag = best.1;
+        r.lat_ms = lag as f64 * 1000.0 / mic_rate;
+        let mut onsets = Vec::new();
+        // якість запису: медіанний пік тика над підлогою
+        let mut pk_snr: Vec<f64> = tick_pos
+            .iter()
+            .map(|&p| 20.0 * ((peak_in(p + lag, ms(40.0)) as f64).max(1e-9) / noise.sqrt()).log10())
+            .collect();
+        pk_snr.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        r.tick_quality = pk_snr[pk_snr.len() / 2];
+        r.gated = e2[e2.len() / 5] == 0.0;
+        for &p in &tick_pos {
+            let a = (p + lag - ms(10.0)).max(0) as usize;
+            let b = ((p + lag + ms(70.0)) as usize).min(y.len());
+            let pw = y[a..b].iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / (b - a) as f64 - noise;
+            let snr = 10.0 * (pw.max(1e-14) / noise).log10();
+            if snr < 4.0 {
+                r.lost_ticks += 1;
+            } else {
+                let mx = env[a..b].iter().copied().fold(0.0, f32::max);
+                if let Some(i) = env[a..b].iter().position(|&v| v > mx * 0.3) {
+                    onsets.push(i as f64 * 1000.0 / mic_rate);
+                }
+            }
+        }
+        if onsets.len() > 2 {
+            let m = onsets.iter().sum::<f64>() / onsets.len() as f64;
+            r.lat_spread = (onsets.iter().map(|v| (v - m).powi(2)).sum::<f64>() / onsets.len() as f64).sqrt();
+        }
+        // дзвіночок: енергія 660 Гц (Ґерцель) у вікні дзвіночка, перші 60 мс окремо
+        let goertzel = |a: usize, b: usize, f: f64| -> f64 {
+            let k = 2.0 * (2.0 * std::f64::consts::PI * f / mic_rate).cos();
+            let (mut s1, mut s2) = (0.0, 0.0);
+            for &v in &mic_x[a.min(mic_x.len())..b.min(mic_x.len())] {
+                let s = v as f64 + k * s1 - s2;
+                s2 = s1;
+                s1 = s;
+            }
+            (s1 * s1 + s2 * s2 - k * s1 * s2) / ((b - a).max(1) as f64).powi(2)
+        };
+        let c0 = (mic_f(play_host(chime.0 as f64)) as isize + lag).max(0) as usize;
+        let n280 = ms(280.0) as usize;
+        let sig = goertzel(c0, c0 + n280, 660.0);
+        let head = goertzel(c0, c0 + ms(60.0) as usize, 660.0);
+        let bg = goertzel(c0.saturating_sub(3 * n280), c0.saturating_sub(2 * n280), 660.0).max(1e-12);
+        r.chime_snr = 10.0 * (sig / bg).log10();
+        r.chime_head = 10.0 * (head / sig.max(1e-18)).log10();
+    }
+
+    // ---- звіт
+    let mut t = String::new();
+    t += &format!("DS5 Bridge — автотест {}\n", stamp());
+    t += &format!("Геймпад: P{} {}\n", s0["slot"], s0["addr"].as_str().unwrap_or(""));
+    t += &format!("Буфер геймпада: {buf}; мікрофон ПК: {name_pc}\n\n");
+    t += &format!("{:<34}", "");
+    for (r, _) in &res {
+        t += &format!("{:>14}", r.name);
+    }
+    t += "\n";
+    let mut row = |label: &str, f: &dyn Fn(&PhaseResult) -> String| {
+        t += &format!("{label:<34}");
+        for (r, _) in &res {
+            t += &format!("{:>14}", f(r));
+        }
+        t += "\n";
+    };
+    row("Кнопки, звітів/с", &|r| format!("{:.0}", r.buttons));
+    row("Мікрофон геймпада, пакетів/с", &|r| format!("{:.0}", r.mic_pkts));
+    row("Мікрофон: втрачено пакетів", &|r| format!("{:.0}", r.mic_lost));
+    row("Мікрофон: рівень, дБFS", &|r| format!("{:.0}", r.ds_mic_level));
+    row("Повних пакетів (зі звуком)/с", &|r| format!("{:.1}", r.full_pkts));
+    row("Пакетів лише з хаптикою/с", &|r| format!("{:.1}", r.hap_pkts));
+    let ok = |r: &PhaseResult| r.tick_quality >= 15.0;
+    row("Тики: чутність у мікрофоні ПК, дБ", &|r| format!("{:.0}{}", r.tick_quality, if r.gated { " (гейт)" } else { "" }));
+    row("Тики: зникло зі 100", &|r| if ok(r) { format!("{}", r.lost_ticks) } else { "ненадійно".into() });
+    row("Затримка (ПК→мікрофон ПК), мс", &|r| if ok(r) { format!("{:.0}", r.lat_ms) } else { "ненадійно".into() });
+    row("  розкид моменту, мс", &|r| if ok(r) { format!("{:.1}", r.lat_spread) } else { "-".into() });
+    row("Міст: затримка звуку, мс", &|r| r.bridge_lat.map(|v| format!("{v:.1}")).unwrap_or("-".into()));
+    row("Міст: викинуто кадрів", &|r| format!("{:.0}", r.bridge_drops));
+    row("Міст: запізнень синхро", &|r| format!("{:.0}", r.lock_late));
+    row("Дзвіночок: сигнал/фон, дБ", &|r| format!("{:.1}", r.chime_snr));
+    row("Дзвіночок: перші 60 мс, дБ", &|r| format!("{:.1}", r.chime_head));
+    if res.iter().any(|(r, _)| r.tick_quality < 15.0) {
+        t += "\n!! Мікрофон ПК чує хаптику заслабо (потрібно ≥ 15 дБ) — рядки про тики й затримку ненадійні.\n   Перевірте рівень мікрофона в Windows (100) і що він лежить ~1 см від ручки геймпада.\n";
+    }
+    t += "\nПримітки: «Затримка» — від Windows до мікрофона ПК (для кабелю з цим мікрофоном раніше було ~128 мс).\n";
+    t += "«Дзвіночок: перші 60 мс» ≈ 0 дБ — початок не обрізано; сильно від'ємне — початок зрізаний.\n";
+    std::fs::write(dir.join("report.txt"), &t)?;
+    let rawj: Vec<serde_json::Value> = raw
+        .iter()
+        .map(|(n, a, b, _)| serde_json::json!({"phase": n, "before": a, "after": b}))
+        .collect();
+    std::fs::write(dir.join("bridge_stats.json"), serde_json::to_string_pretty(&rawj)?)?;
+    println!("\n{t}\nЗвіт: {}", dir.join("report.txt").display());
+    Ok(())
+}

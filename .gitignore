@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+data/
+logs/
+tools/
+*.log
+*.btsnoop
+rust/target/
+archive/
+
+# зібраний exe (збирається з rust/)
+/ds5-bridge.exe
