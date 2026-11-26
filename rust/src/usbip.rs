@@ -6,7 +6,8 @@
 use crate::bridge::Bridge;
 use log::{info, warn};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -52,24 +53,24 @@ pub struct Registry(Arc<Mutex<HashMap<String, Arc<Bridge>>>>, Arc<Mutex<HashMap<
 impl Registry {
     /// Скільки з'єднань Windows зараз тримає з цим пристроєм.
     pub fn sessions(&self, busid: &str) -> usize {
-        self.1.lock().unwrap().get(busid).copied().unwrap_or(0)
+        self.1.lock().get(busid).copied().unwrap_or(0)
     }
     fn session_delta(&self, busid: &str, up: bool) {
-        let mut m = self.1.lock().unwrap();
+        let mut m = self.1.lock();
         let e = m.entry(busid.to_string()).or_default();
         *e = if up { *e + 1 } else { e.saturating_sub(1) };
     }
     pub fn add(&self, busid: &str, b: Arc<Bridge>) {
-        self.0.lock().unwrap().insert(busid.to_string(), b);
+        self.0.lock().insert(busid.to_string(), b);
     }
     pub fn remove(&self, busid: &str) {
-        self.0.lock().unwrap().remove(busid);
+        self.0.lock().remove(busid);
     }
     fn get(&self, busid: &str) -> Option<Arc<Bridge>> {
-        self.0.lock().unwrap().get(busid).cloned()
+        self.0.lock().get(busid).cloned()
     }
     fn list(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.0.lock().unwrap().keys().cloned().collect();
+        let mut v: Vec<String> = self.0.lock().keys().cloned().collect();
         v.sort();
         v
     }
@@ -261,13 +262,13 @@ impl Session {
                     let victim = w(20);
                     let mut found = false;
                     {
-                        let mut p = self.pending_in.lock().unwrap();
+                        let mut p = self.pending_in.lock();
                         if let Some(i) = p.iter().position(|&x| x == victim) {
                             p.remove(i);
                             found = true;
                         }
                     }
-                    if self.timers.lock().unwrap().remove(&victim) {
+                    if self.timers.lock().remove(&victim) {
                         found = true;
                     }
                     let mut v = Vec::with_capacity(48);
@@ -297,7 +298,7 @@ impl Session {
             (EP_AUDIO_OUT, 0) => self.audio_out(seq, npk, &data, &iso, start_frame),
             (EP_AUDIO_IN, 1) => self.mic_in(seq, npk, &iso, start_frame),
             (EP_HID_IN, 1) => {
-                self.pending_in.lock().unwrap().push_back(seq);
+                self.pending_in.lock().push_back(seq);
                 if self.bridge.is_fresh() {
                     self.bridge.input_notify.notify_one();
                 }
@@ -324,12 +325,12 @@ impl Session {
 
     /// Справжній пристрій споживає 1 пакет за 1 мс — віддаємо URB назад у такому ж темпі.
     fn schedule(&self, seq: u32, at: Instant, msg: Vec<u8>) {
-        self.timers.lock().unwrap().insert(seq);
+        self.timers.lock().insert(seq);
         let timers = self.timers.clone();
         let out = self.out.clone();
         tokio::spawn(async move {
             tokio::time::sleep_until(at).await;
-            if timers.lock().unwrap().remove(&seq) {
+            if timers.lock().remove(&seq) {
                 let _ = out.send(msg);
             }
         });
@@ -361,13 +362,13 @@ impl Session {
         let now = Instant::now();
         self.mic_clock = self.mic_clock.max(now) + Duration::from_millis(npk.max(0) as u64);
         let at = self.mic_clock;
-        self.timers.lock().unwrap().insert(seq);
+        self.timers.lock().insert(seq);
         let timers = self.timers.clone();
         let out = self.out.clone();
         let b = self.bridge.clone();
         tokio::spawn(async move {
             tokio::time::sleep_until(at).await;
-            if !timers.lock().unwrap().remove(&seq) {
+            if !timers.lock().remove(&seq) {
                 return;
             }
             let mut payload = Vec::new();
@@ -539,7 +540,7 @@ impl Session {
 
 fn deliver_input(b: &Bridge, pend: &Mutex<VecDeque<u32>>, out: &mpsc::UnboundedSender<Vec<u8>>) {
     let seq = {
-        let mut p = pend.lock().unwrap();
+        let mut p = pend.lock();
         if p.is_empty() {
             return;
         }

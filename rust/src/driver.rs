@@ -8,7 +8,7 @@
 #[allow(unused_imports)]
 use log::{info, warn};
 use std::collections::HashSet;
-use std::sync::Mutex;
+use parking_lot::Mutex;
 use std::time::Duration;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -224,7 +224,7 @@ pub fn force_install(vid: u16, pid: u16, inf: &str) -> Result<bool, String> {
 pub fn ensure_winusb(vid: u16, pid: u16) -> DriverState {
     let devs = present_devices(vid, pid);
     if devs.is_empty() {
-        *STUCK.lock().unwrap() = None;
+        *STUCK.lock() = None;
         return DriverState::Absent;
     }
     if devs.iter().all(|(_, s)| s.eq_ignore_ascii_case("winusb")) {
@@ -232,7 +232,7 @@ pub fn ensure_winusb(vid: u16, pid: u16) -> DriverState {
     }
     let todo: HashSet<String> =
         devs.iter().filter(|(_, s)| !s.eq_ignore_ascii_case("winusb")).map(|(i, _)| i.clone()).collect();
-    if let Some(stuck) = STUCK.lock().unwrap().as_ref() {
+    if let Some(stuck) = STUCK.lock().as_ref() {
         if todo.is_subset(stuck) {
             return DriverState::Failed; // уже пробували — чекаємо, поки донгл перевставлять
         }
@@ -259,13 +259,13 @@ pub fn ensure_winusb(vid: u16, pid: u16) -> DriverState {
             DriverState::Fixed
         }
         Ok(false) => {
-            STUCK.lock().unwrap().get_or_insert_with(HashSet::new).extend(todo);
+            STUCK.lock().get_or_insert_with(HashSet::new).extend(todo);
             warn!("!! Windows не встигла замінити драйвер за {} с. Витягніть донгл, зачекайте 5 с \
                    і вставте знову — міст спробує ще раз.", INSTALL_TIMEOUT.as_secs());
             DriverState::Failed
         }
         Err(e) => {
-            STUCK.lock().unwrap().get_or_insert_with(HashSet::new).extend(todo);
+            STUCK.lock().get_or_insert_with(HashSet::new).extend(todo);
             warn!("!! Не вдалося перемкнути драйвер: {e}");
             DriverState::Failed
         }

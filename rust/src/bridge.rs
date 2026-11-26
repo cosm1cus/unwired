@@ -12,7 +12,8 @@ use crate::host::Host;
 use crate::opus;
 use log::info;
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, Notify};
 
@@ -166,16 +167,16 @@ pub enum TriggerTest {
 pub struct Stats(Mutex<BTreeMap<&'static str, u64>>);
 impl Stats {
     pub fn add(&self, k: &'static str, n: u64) {
-        *self.0.lock().unwrap().entry(k).or_default() += n;
+        *self.0.lock().entry(k).or_default() += n;
     }
     pub fn inc(&self, k: &'static str) {
         self.add(k, 1)
     }
     pub fn get(&self, k: &'static str) -> u64 {
-        self.0.lock().unwrap().get(k).copied().unwrap_or(0)
+        self.0.lock().get(k).copied().unwrap_or(0)
     }
     pub fn snapshot(&self) -> BTreeMap<&'static str, u64> {
-        self.0.lock().unwrap().clone()
+        self.0.lock().clone()
     }
 }
 
@@ -362,31 +363,31 @@ impl Bridge {
         let a = std::fs::File::create(dir.join("haptics_usb_48k_s16le_2ch.raw"));
         let b = std::fs::File::create(dir.join("haptics_bt_3k_s8_2ch.raw"));
         if let (Ok(a), Ok(b)) = (a, b) {
-            self.au.lock().unwrap().dump = Some((a, b, 0, 0));
+            self.au.lock().dump = Some((a, b, 0, 0));
             info!("Запис хаптики: logs\\haptics_*.raw");
         }
     }
 
     pub fn has_opus(&self) -> bool {
-        self.au.lock().unwrap().enc.is_some()
+        self.au.lock().enc.is_some()
     }
 
     // ------------------------------------------------------------------ BT-лінк
     pub fn attach_link(&self, host: Host, handle: u16) {
-        *self.link.lock().unwrap() = Some((host, handle));
+        *self.link.lock() = Some((host, handle));
     }
     pub fn detach_link(&self) {
         {
             // обрив посеред режиму ПК — не лишати затиснутих кнопок миші й клавіш
-            let mut pc = self.pc.lock().unwrap();
+            let mut pc = self.pc.lock();
             pc.release_all();
             pc.active = false;
         }
-        *self.link.lock().unwrap() = None;
-        self.waiters.lock().unwrap().clear();
+        *self.link.lock() = None;
+        self.waiters.lock().clear();
     }
     fn link(&self) -> Option<(Host, u16)> {
-        self.link.lock().unwrap().clone()
+        self.link.lock().clone()
     }
     pub fn linked(&self) -> bool {
         self.link().map(|(h, hd)| h.hid_open(hd)).unwrap_or(false)
@@ -417,7 +418,7 @@ impl Bridge {
         if report[1] & 0x02 != 0 {
             // діагностика: перші пакети мікрофона після ввімкнення — розмір і заголовок
             {
-                let mut st = self.st.lock().unwrap();
+                let mut st = self.st.lock();
                 // байт 3 — лічильник пакетів мікрофона: пропуски = втрачені пакети
                 if pdu.len() > 3 {
                     let seq = pdu[3];
@@ -451,7 +452,7 @@ impl Bridge {
         input.push(0x01);
         input.extend_from_slice(&report[2..65]);
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.st.lock();
             if hp != st.headphones {
                 st.headphones = hp;
                 info!("  навушники {}", if hp { "підключено" } else { "відключено" });
@@ -460,7 +461,7 @@ impl Bridge {
             st.input_t = Instant::now();
             st.fresh = true;
         }
-        let toggled = self.pc.lock().unwrap().process(&input);
+        let toggled = self.pc.lock().process(&input);
         if let Some(on) = toggled {
             let p = self.player.load(std::sync::atomic::Ordering::Relaxed);
             info!("P{p}: керування ПК {}", if on { "увімкнено" } else { "вимкнено" });
@@ -479,31 +480,31 @@ impl Bridge {
 
     /// Найсвіжіший інпут для USB (і знімає позначку «свіжий»).
     pub fn take_input(&self, only_fresh: bool) -> Option<Vec<u8>> {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock();
         if only_fresh && !st.fresh {
             return None;
         }
         if st.fresh {
-            self.in_lat.lock().unwrap().add(st.input_t.elapsed());
+            self.in_lat.lock().add(st.input_t.elapsed());
         }
         st.fresh = false;
         let mut v = st.latest_input.clone();
         drop(st);
         if let Some(d) = v.as_mut() {
-            self.pc.lock().unwrap().filter(d);
+            self.pc.lock().filter(d);
         }
         v
     }
 
     pub fn is_fresh(&self) -> bool {
-        self.st.lock().unwrap().fresh
+        self.st.lock().fresh
     }
 
     pub fn on_bt_control(&self, pdu: &[u8]) {
         if pdu.len() >= 2 && pdu[0] == 0xA3 {
             let rid = pdu[1];
-            self.st.lock().unwrap().features.insert(rid, pdu[1..].to_vec());
-            for w in self.waiters.lock().unwrap().remove(&rid).unwrap_or_default() {
+            self.st.lock().features.insert(rid, pdu[1..].to_vec());
+            for w in self.waiters.lock().remove(&rid).unwrap_or_default() {
                 let _ = w.send(pdu[1..].to_vec());
             }
         }
@@ -512,7 +513,7 @@ impl Bridge {
     pub async fn fetch_feature(&self, rid: u8, timeout: Duration) -> Option<Vec<u8>> {
         let (h, hd) = self.link()?;
         let (tx, rx) = oneshot::channel();
-        self.waiters.lock().unwrap().entry(rid).or_default().push(tx);
+        self.waiters.lock().entry(rid).or_default().push(tx);
         if !h.send_control(hd, &[0x43, rid]) {
             return None;
         }
@@ -520,7 +521,7 @@ impl Bridge {
     }
 
     pub fn has_feature(&self, rid: u8) -> bool {
-        self.st.lock().unwrap().features.contains_key(&rid)
+        self.st.lock().features.contains_key(&rid)
     }
 
     pub async fn get_feature_for_usb(&self, rid: u8, wlen: usize) -> Vec<u8> {
@@ -528,7 +529,7 @@ impl Bridge {
         if rid == 0x81 {
             // Відповідь на тестову команду. Якщо команди не було — як кабельний геймпад:
             // 0x81 і нулі, одразу, без запиту по радіо.
-            let pending = self.st.lock().unwrap().last_test_cmd.map(|t| t.elapsed() < Duration::from_secs(2)).unwrap_or(false);
+            let pending = self.st.lock().last_test_cmd.map(|t| t.elapsed() < Duration::from_secs(2)).unwrap_or(false);
             if !pending {
                 let mut d = vec![0u8; 64];
                 d[0] = 0x81;
@@ -542,7 +543,7 @@ impl Bridge {
             data = self.fetch_feature(rid, Duration::from_millis(250)).await;
         }
         let mut d = data
-            .or_else(|| self.st.lock().unwrap().features.get(&rid).cloned())
+            .or_else(|| self.st.lock().features.get(&rid).cloned())
             .unwrap_or_else(|| vec![rid]);
         if FEATURE_CRC_TRAILER.contains(&rid) && d.len() > 4 {
             let n = d.len();
@@ -574,7 +575,7 @@ impl Bridge {
             }
             return;
         }
-        self.st.lock().unwrap().last_test_cmd = Some(Instant::now());
+        self.st.lock().last_test_cmd = Some(Instant::now());
         info!("  тестова команда 0x80 {:02x}/{:02x} → контролер", data[1], data[2]);
         let mut body = vec![0x53];
         body.extend_from_slice(data);
@@ -602,7 +603,7 @@ impl Bridge {
         // Steam та деякі ігри шлють ~100 однакових output-репортів на секунду. Незмінені
         // пересилаємо не частіше ніж раз на 500 мс — ефір лишається для хаптики.
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.st.lock();
             let same = st.last_game_output.as_deref() == Some(data);
             let recent = st.last_forward.map(|t| t.elapsed() < Duration::from_millis(500)).unwrap_or(false);
             if same && recent {
@@ -618,7 +619,7 @@ impl Bridge {
         let n = (data.len() - 1).min(47);
         r[3..3 + n].copy_from_slice(&data[1..1 + n]);
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.st.lock();
             st.last_game_output = Some(data.to_vec());
             st.pending_output = Some(r);
         }
@@ -637,7 +638,7 @@ impl Bridge {
             return;
         }
         let r = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.st.lock();
             let Some(mut r) = st.pending_output.take() else { return };
             r[1] = Self::next_seq(&mut st) << 4;
             seal(OUT_SEED, &mut r);
@@ -652,14 +653,14 @@ impl Bridge {
     /// Після перепідключення: повертаємо стан від гри або ставимо колір і номер гравця.
     pub fn restore_output_player(&self, rgb: (u8, u8, u8), leds: u8) {
         let last = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.st.lock();
             st.last_forward = None;
             st.last_game_output.clone()
         };
         match last {
             Some(d) => self.on_usb_output(&d),
             None => {
-                let seq = Self::next_seq(&mut self.st.lock().unwrap());
+                let seq = Self::next_seq(&mut self.st.lock());
                 self.send_raw(&ds5::lightbar_report(seq, rgb, leds, true));
             }
         }
@@ -667,7 +668,7 @@ impl Bridge {
 
     /// Заряд батареї: (відсотки, заряджається) з останнього інпуту.
     pub fn battery(&self) -> Option<(u8, bool)> {
-        let st = self.st.lock().unwrap();
+        let st = self.st.lock();
         let inp = st.latest_input.as_ref()?;
         let b = *inp.get(53)?;
         Some((((b & 0x0F) * 10 + 5).min(100), b >> 4 == 1))
@@ -675,21 +676,21 @@ impl Bridge {
 
     pub fn restore_output(&self) {
         let last = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.st.lock();
             st.last_forward = None; // після перепідключення — переслати обов'язково
             st.last_game_output.clone()
         };
         match last {
             Some(d) => self.on_usb_output(&d),
             None => {
-                let seq = Self::next_seq(&mut self.st.lock().unwrap());
+                let seq = Self::next_seq(&mut self.st.lock());
                 self.send_raw(&ds5::lightbar_report(seq, (0, 0, 255), 0x04, true));
             }
         }
     }
 
     pub fn send_lightbar(&self, rgb: (u8, u8, u8), leds: u8) {
-        let seq = Self::next_seq(&mut self.st.lock().unwrap());
+        let seq = Self::next_seq(&mut self.st.lock());
         self.send_raw(&ds5::lightbar_report(seq, rgb, leds, false));
     }
 
@@ -703,7 +704,7 @@ impl Bridge {
         for &(off, v) in fields {
             r[3 + off] = v;
         }
-        r[1] = Self::next_seq(&mut self.st.lock().unwrap()) << 4;
+        r[1] = Self::next_seq(&mut self.st.lock()) << 4;
         seal(OUT_SEED, &mut r);
         self.send_raw(&r);
     }
@@ -712,14 +713,14 @@ impl Bridge {
     /// (Windows-повзунок −60…0 дБ → 40…100).
     pub fn apply_audio_state(&self) {
         let (vol, bits) = {
-            let st = self.st.lock().unwrap();
+            let st = self.st.lock();
             let v = (100.0 + st.vol[&(2, 2)] as f32 / 256.0).round().clamp(0.0, 100.0) as u8;
             let bits = if st.spk_mute { 0x20 | 0x40 } else { 0 } | if st.mic_mute { 0x10 } else { 0 };
             (v, bits)
         };
         // AllowHeadphoneVolume | AllowSpeakerVolume | AllowAudioControl; AllowAudioMute;
         // MicSelect=авто + NoiseCancelEnable (без нього динамік тихіший)
-        match *self.haptic_lpf.lock().unwrap() {
+        match *self.haptic_lpf.lock() {
             Some(on) => self.send_state(
                 0x10 | 0x20 | 0x80,
                 0x02 | 0x20, // + AllowHapticLowPassFilter
@@ -732,7 +733,7 @@ impl Bridge {
 
     pub fn set_volume(&self, unit: u8, cs: u8, data: &[u8]) {
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.st.lock();
             let mut mute = None;
             if cs == 1 && !data.is_empty() {
                 st.vol.insert((unit, 1), data[0] as i16);
@@ -761,19 +762,19 @@ impl Bridge {
     }
 
     pub fn get_volume(&self, unit: u8, cs: u8) -> i16 {
-        self.st.lock().unwrap().vol.get(&(unit, cs)).copied().unwrap_or(0)
+        self.st.lock().vol.get(&(unit, cs)).copied().unwrap_or(0)
     }
 
     // ------------------------------------------------------------------ мікрофон
     pub fn mic_active(&self) -> bool {
-        self.st.lock().unwrap().mic_active
+        self.st.lock().mic_active
     }
 
     pub fn send_mic_state(&self) {
         let on = self.mic_active();
         let mut r = vec![0u8; 142];
         r[0] = 0x32;
-        r[1] = Self::next_seq(&mut self.st.lock().unwrap()) << 4;
+        r[1] = Self::next_seq(&mut self.st.lock()) << 4;
         r[2] = 0x91;
         r[3] = 1;
         r[4] = if on { 0b11 } else { 0b10 };
@@ -783,7 +784,7 @@ impl Bridge {
 
     pub fn set_mic_active(&self, on: bool) {
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.st.lock();
             if st.mic_active == on {
                 return;
             }
@@ -791,7 +792,7 @@ impl Bridge {
             st.mic_dbg = 0;
         }
         {
-            let mut au = self.au.lock().unwrap();
+            let mut au = self.au.lock();
             au.mic_fifo.clear();
             au.mic_started = false;
         }
@@ -802,13 +803,13 @@ impl Bridge {
     fn on_mic_packet(&self, payload: &[u8]) {
         self.stats.inc("mic_pkts");
         let (active, mute, gain) = {
-            let st = self.st.lock().unwrap();
+            let st = self.st.lock();
             (st.mic_active, st.mic_mute, st.mic_gain)
         };
         if !active {
             return;
         }
-        let mut au = self.au.lock().unwrap();
+        let mut au = self.au.lock();
         let Some(dec) = au.dec.as_mut() else { return };
         let Some(mut pcm) = dec.decode(payload) else {
             self.stats.inc("mic_decode_err");
@@ -829,7 +830,7 @@ impl Bridge {
 
     /// `n` моно-семплів для USB; тиша, поки буфер не набрався.
     pub fn take_mic(&self, n: usize) -> Vec<i16> {
-        let mut au = self.au.lock().unwrap();
+        let mut au = self.au.lock();
         if !au.mic_started {
             if au.mic_fifo.len() < MIC_PREBUFFER {
                 return vec![0; n];
@@ -850,7 +851,7 @@ impl Bridge {
             tr.audio(t, pkt);
         }
         let n = pkt.len() / 8 * 8;
-        let mut au = self.au.lock().unwrap();
+        let mut au = self.au.lock();
         if au.test.is_empty() {
             au.blk.extend(pkt[..n].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])));
         } else {
@@ -885,7 +886,7 @@ impl Bridge {
         }
         raw_peak = raw_peak.max(raw_ch[0]).max(raw_ch[1]);
         let mut pre = [[0f32; FRAME_BYTES / 2]; 2]; // до округлення (для «Quiet haptics»)
-        let mode = *self.resample.lock().unwrap();
+        let mode = *self.resample.lock();
         // історія + цей блок (для FIR)
         let n_hist = au.hist.len();
         let mut x: Vec<(f32, f32)> = Vec::with_capacity(n_hist + BLOCK_FRAMES);
@@ -964,7 +965,7 @@ impl Bridge {
             }
         }
         // динамік/навушники: канали 1–2 → 512→480 семплів → Opus
-        let spk_mute = self.st.lock().unwrap().spk_mute;
+        let spk_mute = self.st.lock().spk_mute;
         // Auto: чи є щось на динаміку (поріг −54 дБFS — шумовий «пил» гри не рахуємо)
         {
             let mut spk_peak = 0i32;
@@ -1031,7 +1032,7 @@ impl Bridge {
 
     /// Аудіовихід DualSense у Windows відкрито/закрито.
     pub fn set_audio_stream(&self, on: bool) {
-        self.au.lock().unwrap().stream_on = on;
+        self.au.lock().stream_on = on;
         if !on {
             self.reset_audio();
         }
@@ -1071,7 +1072,7 @@ impl Bridge {
 
     pub fn reset_audio(&self) {
         let silence_needed = {
-            let mut au = self.au.lock().unwrap();
+            let mut au = self.au.lock();
             au.pairs.clear();
             au.blk.clear();
             au.spk_on = false;
@@ -1079,13 +1080,13 @@ impl Bridge {
             !au.h_last_zero
         };
         if silence_needed {
-            let mut au = self.au.lock().unwrap();
+            let mut au = self.au.lock();
             self.send_haptics(&mut au, &[0u8; 2 * FRAME_BYTES]);
         }
     }
 
     fn audio_header(&self, r: &mut [u8], nflags: u8, flags: u8) {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock();
         r[1] = Self::next_seq(&mut st) << 4;
         r[2] = 0x91; // блок 0x11 — налаштування аудіо
         r[3] = nflags;
@@ -1093,7 +1094,7 @@ impl Bridge {
     }
 
     fn headphones(&self) -> bool {
-        self.st.lock().unwrap().headphones
+        self.st.lock().headphones
     }
 
     /// 0x32: лише хаптика (2 кадри).
@@ -1184,7 +1185,7 @@ impl Bridge {
 
     fn timing_note(&self, au: &Audio, what: &str) {
         self.stats.inc("timing_notes");
-        let mut n = self.notes.lock().unwrap();
+        let mut n = self.notes.lock();
         *n += 1;
         if *n <= 60 {
             info!("  [звук {:7.2} с] {what} (у буфері {})", self.t0.elapsed().as_secs_f32(), au.pairs.len());
@@ -1217,7 +1218,7 @@ impl Bridge {
             return;
         }
         let pending = self.acl_pending();
-        let mut au = self.au.lock().unwrap();
+        let mut au = self.au.lock();
         let au = &mut *au;
         use std::sync::atomic::Ordering::Relaxed;
         let single = self.single.load(Relaxed);
@@ -1282,7 +1283,7 @@ impl Bridge {
         }
         if single {
             let (h1, o1, t1) = au.pairs.pop_front().unwrap();
-            self.au_lat.lock().unwrap().add(t1.elapsed());
+            self.au_lat.lock().add(t1.elapsed());
             if speaker_mode {
                 self.note_send(au);
                 let o = o1.unwrap_or_else(|| au.silent_opus.clone());
@@ -1298,7 +1299,7 @@ impl Bridge {
         frames.extend_from_slice(&h2);
         if speaker_mode {
             self.note_send(au);
-            self.au_lat.lock().unwrap().add(t1.elapsed());
+            self.au_lat.lock().add(t1.elapsed());
             let s = au.silent_opus.clone();
             let a = o1.unwrap_or_else(|| s.clone());
             let b = o2.unwrap_or(s);
@@ -1310,7 +1311,7 @@ impl Bridge {
             self.stats.inc("h_silent_skipped");
             return;
         }
-        self.au_lat.lock().unwrap().add(t1.elapsed());
+        self.au_lat.lock().add(t1.elapsed());
         self.send_haptics(au, &frames);
     }
 
@@ -1399,7 +1400,7 @@ impl Bridge {
         if self.single.swap(on, Relaxed) == on {
             return;
         }
-        let mut au = self.au.lock().unwrap();
+        let mut au = self.au.lock();
         au.lock_next = None;
         au.spk_streaming = false;
     }
@@ -1408,25 +1409,25 @@ impl Bridge {
         use std::sync::atomic::Ordering::Relaxed;
         self.on_ready.store(m == "ready", Relaxed);
         self.sync.store(m == "lock", Relaxed);
-        let mut au = self.au.lock().unwrap();
+        let mut au = self.au.lock();
         au.lock_next = None;
     }
 
     /// Зараз ідуть повні пакети зі звуком на динамік (а не лише хаптика).
     pub fn speaker_packets(&self) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
-        let au = self.au.lock().unwrap();
+        let au = self.au.lock();
         au.stream_on && au.enc.is_some() && !self.no_speaker.load(Relaxed) && (au.spk_on || !self.spk_auto.load(Relaxed))
     }
 
     /// Режим прив'язки активний (Windows шле звук).
     pub fn lock_active(&self) -> bool {
-        self.sync.load(std::sync::atomic::Ordering::Relaxed) && self.au.lock().unwrap().stream_on
+        self.sync.load(std::sync::atomic::Ordering::Relaxed) && self.au.lock().stream_on
     }
 
     /// Коли наступна відправка за розкладом; None — треба опитувати щомілісекунди.
     pub fn lock_due(&self) -> Option<Instant> {
-        let au = self.au.lock().unwrap();
+        let au = self.au.lock();
         let per_pkt = if self.single.load(std::sync::atomic::Ordering::Relaxed) { 1 } else { 2 };
         match au.lock_next {
             None => None,
@@ -1437,7 +1438,7 @@ impl Bridge {
 
     /// Режим «щойно готово» активний (Windows шле звук).
     pub fn ready_mode_active(&self) -> bool {
-        self.on_ready.load(std::sync::atomic::Ordering::Relaxed) && self.au.lock().unwrap().stream_on
+        self.on_ready.load(std::sync::atomic::Ordering::Relaxed) && self.au.lock().stream_on
     }
 
     pub fn buf_len(&self) -> u8 {
@@ -1450,7 +1451,7 @@ impl Bridge {
         self.buf.store(buf, Relaxed);
         self.jitter.store(jitter, Relaxed);
         let per_pkt = if self.single.load(Relaxed) { 1 } else { 2 };
-        let mut au = self.au.lock().unwrap();
+        let mut au = self.au.lock();
         let keep = jitter.max(per_pkt);
         while au.pairs.len() > keep {
             au.pairs.pop_front();
@@ -1466,26 +1467,26 @@ impl Bridge {
 
     /// Останній інпут (USB-формат, 64 байти) — для UI; позначку «свіжий» не чіпає.
     pub fn peek_input(&self) -> Option<Vec<u8>> {
-        self.st.lock().unwrap().latest_input.clone()
+        self.st.lock().latest_input.clone()
     }
     /// Демо-режим вікна: підставити інпут.
     pub fn demo_input(&self, d: Vec<u8>) {
-        self.st.lock().unwrap().latest_input = Some(d);
+        self.st.lock().latest_input = Some(d);
     }
     /// Скільки мс тому прийшов останній інпут.
     pub fn input_age(&self) -> Duration {
-        self.st.lock().unwrap().input_t.elapsed()
+        self.st.lock().input_t.elapsed()
     }
     pub fn headphones_on(&self) -> bool {
         self.headphones()
     }
     /// Windows тримає аудіовихід геймпада відкритим (гра/система шле звук і хаптику).
     pub fn audio_stream_on(&self) -> bool {
-        self.au.lock().unwrap().stream_on
+        self.au.lock().stream_on
     }
     /// Тестовий сигнал іде (ще не весь відтворено).
     pub fn test_running(&self) -> bool {
-        let au = self.au.lock().unwrap();
+        let au = self.au.lock();
         !au.test.is_empty()
     }
 
@@ -1550,7 +1551,7 @@ impl Bridge {
                 v.extend(std::iter::repeat_n([0i16; 4], (0.1 * sr) as usize));
             }
         }
-        let mut au = self.au.lock().unwrap();
+        let mut au = self.au.lock();
         au.test.clear();
         au.test.extend(v);
         au.test_spk = spk;
@@ -1589,13 +1590,13 @@ impl Bridge {
                 }
             }
             {
-                let mut au = self.au.lock().unwrap();
+                let mut au = self.au.lock();
                 self.send_haptics(&mut au, &fr);
             }
             tokio::time::sleep(HAPTIC_PERIOD).await;
         }
         {
-            let mut au = self.au.lock().unwrap();
+            let mut au = self.au.lock();
             self.send_haptics(&mut au, &[0u8; 2 * FRAME_BYTES]);
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1606,13 +1607,13 @@ impl Bridge {
     /// Затримки за останній період і скидання: (інпут BT→USB, звук USB→BT).
     pub fn take_latency(&self) -> (Lat, Lat) {
         (
-            std::mem::take(&mut *self.in_lat.lock().unwrap()),
-            std::mem::take(&mut *self.au_lat.lock().unwrap()),
+            std::mem::take(&mut *self.in_lat.lock()),
+            std::mem::take(&mut *self.au_lat.lock()),
         )
     }
 
     pub fn queued_pairs(&self) -> usize {
-        self.au.lock().unwrap().pairs.len()
+        self.au.lock().pairs.len()
     }
 }
 
@@ -1679,7 +1680,7 @@ mod tests {
         out[1] = 0xFF;
         out[45] = 0x7F;
         b.on_usb_output(&out); // без BT-зв'язку звіт лишається в черзі
-        let r = b.st.lock().unwrap().pending_output.clone().expect("звіт для BT");
+        let r = b.st.lock().pending_output.clone().expect("звіт для BT");
         assert_eq!(r.len(), 78);
         assert_eq!((r[0], r[2]), (0x31, 0x10));
         assert_eq!(&r[3..50], &out[1..48], "USB-байти 1..48 → BT 3..50");

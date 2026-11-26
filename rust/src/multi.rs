@@ -84,8 +84,8 @@ pub async fn run(args: Args) -> Result<()> {
     let mut slots = Vec::new();
     for n in 1..=SLOTS {
         let b = Bridge::new(args.gain, args.audio_buffer);
-        *b.resample.lock().unwrap() = args.resample;
-        *b.haptic_lpf.lock().unwrap() = args.haptic_lpf;
+        *b.resample.lock() = args.resample;
+        *b.haptic_lpf.lock() = args.haptic_lpf;
         b.jitter.store(args.jitter, std::sync::atomic::Ordering::Relaxed);
         b.single.store(args.single, std::sync::atomic::Ordering::Relaxed);
         b.no_speaker.store(args.no_speaker, std::sync::atomic::Ordering::Relaxed);
@@ -159,57 +159,60 @@ pub async fn run(args: Args) -> Result<()> {
         let bridges: Vec<Arc<Bridge>> = slots.iter().map(|s| s.bridge.clone()).collect();
         std::thread::Builder::new().name("audio".into()).spawn(move || {
             let sleeper = driver::PreciseSleeper::new_for_audio_thread();
-            let mut next = Instant::now();
-            loop {
-                // що треба: таймер (за замовч.), розклад прив'язаних мостів, опитування
-                let now = Instant::now();
-                let mut target = next;
-                let mut poll = false;
-                for b in &bridges {
-                    if b.lock_active() {
-                        match b.lock_due() {
-                            Some(d) => target = target.min(d),
-                            None => poll = true,
+            // паніка в обробці звуку не має назавжди вимкнути хаптику й динамік
+            crate::run_restarting("audio", Duration::from_secs(1), || {
+                let mut next = Instant::now();
+                loop {
+                    // що треба: таймер (за замовч.), розклад прив'язаних мостів, опитування
+                    let now = Instant::now();
+                    let mut target = next;
+                    let mut poll = false;
+                    for b in &bridges {
+                        if b.lock_active() {
+                            match b.lock_due() {
+                                Some(d) => target = target.min(d),
+                                None => poll = true,
+                            }
+                        } else if b.ready_mode_active() {
+                            poll = true;
                         }
-                    } else if b.ready_mode_active() {
-                        poll = true;
                     }
-                }
-                if poll && target > now + Duration::from_millis(1) {
-                    sleeper.sleep(Duration::from_millis(1));
-                } else if target > now + Duration::from_micros(1500) {
-                    sleeper.sleep(target - now - Duration::from_micros(1000));
-                    continue;
-                } else {
-                    while Instant::now() < target {
-                        std::hint::spin_loop();
+                    if poll && target > now + Duration::from_millis(1) {
+                        sleeper.sleep(Duration::from_millis(1));
+                    } else if target > now + Duration::from_micros(1500) {
+                        sleeper.sleep(target - now - Duration::from_micros(1000));
+                        continue;
+                    } else {
+                        while Instant::now() < target {
+                            std::hint::spin_loop();
+                        }
                     }
-                }
-                let now = Instant::now();
-                let period = bridges[0].period();
-                let timer_due = now >= next;
-                if timer_due {
-                    next += period;
-                    if now > next + period * 2 {
-                        next = now + period;
+                    let now = Instant::now();
+                    let period = bridges[0].period();
+                    let timer_due = now >= next;
+                    if timer_due {
+                        next += period;
+                        if now > next + period * 2 {
+                            next = now + period;
+                        }
                     }
-                }
-                for b in &bridges {
-                    if b.lock_active() {
-                        if b.lock_due().map(|d| d <= now).unwrap_or(true) {
+                    for b in &bridges {
+                        if b.lock_active() {
+                            if b.lock_due().map(|d| d <= now).unwrap_or(true) {
+                                b.audio_tick();
+                            }
+                        } else if b.ready_mode_active() || timer_due {
                             b.audio_tick();
                         }
-                    } else if b.ready_mode_active() || timer_due {
-                        b.audio_tick();
                     }
                 }
-            }
+            });
         })?;
     }
 
     // зупинка: закриття вікна або Ctrl+C у консолі; команди — з вікна або з консолі
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<String>();
-    let mut ui_rx = ui::shared().and_then(|sh| sh.cmd_rx.lock().unwrap().take());
+    let mut ui_rx = ui::shared().and_then(|sh| sh.cmd_rx.lock().take());
     let mut stop = match ui::shared() {
         Some(sh) => sh.stop.subscribe(),
         None => {
@@ -273,7 +276,7 @@ pub async fn run(args: Args) -> Result<()> {
                 wait_or_stop(&mut stop, 15).await;
                 continue;
             }
-            if !matches!(ui::shared().map(|s| s.status.lock().unwrap().dongle.clone()), Some(ui::Dongle::Absent) | Some(ui::Dongle::Problem(_))) {
+            if !matches!(ui::shared().map(|s| s.status.lock().dongle.clone()), Some(ui::Dongle::Absent) | Some(ui::Dongle::Problem(_))) {
                 ui::set_dongle(ui::Dongle::Starting);
             }
             match start_stack(&cx.args, Some(cx.router.clone()), failed_starts > 0 || restarts > 0).await {
@@ -453,7 +456,7 @@ pub async fn run(args: Args) -> Result<()> {
 }
 
 async fn detach(exe: &Option<String>, port: &Arc<Mutex<Option<String>>>) {
-    let p = port.lock().unwrap().take();
+    let p = port.lock().take();
     if let (Some(exe), Some(p)) = (exe, p) {
         let (_, out) = driver::run_cmd(exe, &["detach", "-p", &p]).await;
         info!("usbip detach -> {out}");
@@ -491,7 +494,7 @@ impl Ctx {
         ui::set_dongle(ui::Dongle::Starting);
         for sl in self.slots.iter_mut() {
             if let Some(h) = sl.handle.take() {
-                self.router.lock().unwrap().remove(&h);
+                self.router.lock().remove(&h);
                 sl.bridge.detach_link();
                 if let Some(a) = sl.addr {
                     self.chase.push_back(Chase { addr: a, until: Instant::now() + CHASE_FOR });
@@ -549,7 +552,7 @@ impl Ctx {
         if let Some(t) = sl.detach.take() {
             t.abort();
         }
-        self.router.lock().unwrap().insert(handle, sl.bridge.clone());
+        self.router.lock().insert(handle, sl.bridge.clone());
         sl.bridge.attach_link(host.clone(), handle);
         info!("P{}: DualSense {addr} на зв'язку", sl.n);
         ui::event(Kind::Good, format!("P{}: controller {addr} connected.", sl.n));
@@ -580,12 +583,12 @@ impl Ctx {
                     b.fetch_feature(*rid, Duration::from_millis(300)).await;
                 }
             }
-            if no_attach || port.lock().unwrap().is_some() {
+            if no_attach || port.lock().is_some() {
                 return;
             }
             if reg.sessions(&busid) > 0 {
                 info!("  P{n}: Windows уже підключена до віртуального DualSense ({busid})");
-                *port.lock().unwrap() = Some("?".into());
+                *port.lock() = Some("?".into());
                 return;
             }
             let Some(exe) = exe else { return };
@@ -594,7 +597,7 @@ impl Ctx {
             if ok && !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) {
                 info!("  P{n}: віртуальний DualSense підключено (usbip порт {p})");
                 ui::event(Kind::Good, format!("P{n}: Windows sees the controller as a wired DualSense (USB port {p})."));
-                *port.lock().unwrap() = Some(p);
+                *port.lock() = Some(p);
             } else {
                 warn!("  P{n}: usbip attach -> помилка: {out}");
                 ui::event(Kind::Warn, format!("P{n}: could not attach the virtual controller to Windows: {out}"));
@@ -606,7 +609,7 @@ impl Ctx {
 
     async fn on_disconnect(&mut self, host: &Host, handle: u16, addr: Addr, reason: u8) {
         let Some(sl) = self.slots.iter_mut().find(|s| s.handle == Some(handle)) else { return };
-        self.router.lock().unwrap().remove(&handle);
+        self.router.lock().remove(&handle);
         sl.bridge.detach_link();
         sl.handle = None;
         sl.since = None;
@@ -924,7 +927,7 @@ impl Ctx {
                 addr: sl.addr,
                 connected: sl.handle.is_some(),
                 since: sl.since,
-                usb_port: sl.port.lock().unwrap().clone(),
+                usb_port: sl.port.lock().clone(),
                 detach_at: if sl.handle.is_none() && sl.detach.as_ref().map(|t| !t.is_finished()).unwrap_or(false) {
                     sl.detach_at
                 } else {
@@ -938,7 +941,7 @@ impl Ctx {
             .collect();
         let pairing = self.pairing.as_ref().map(|p| ui::PairingView { until: p.until, found: p.target });
         let changed = {
-            let s = sh.status.lock().unwrap();
+            let s = sh.status.lock();
             s.slots != views || s.pairing != pairing || s.paired != self.paired
         };
         if changed {

@@ -561,6 +561,7 @@ dependencies = [
  "hidapi",
  "log",
  "nusb",
+ "parking_lot",
  "serde",
  "serde_json",
  "tokio",

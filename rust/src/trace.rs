@@ -6,7 +6,8 @@
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use parking_lot::Mutex;
+use std::sync::OnceLock;
 use std::time::Instant;
 
 /// Назви байтів output-репорту 0x02 (USB; індекс 0 — id репорту).
@@ -75,18 +76,18 @@ impl Tracer {
     }
 
     pub fn line(&self, t: f64, s: &str) {
-        let _ = writeln!(self.w.lock().unwrap(), "{t:9.3}  {s}");
+        let _ = writeln!(self.w.lock(), "{t:9.3}  {s}");
     }
 
     fn rate_tick(&self, t: f64, changed: bool) {
         let sec = t.floor() as i64;
-        let mut n = self.out_n.lock().unwrap();
+        let mut n = self.out_n.lock();
         if n.0 != sec {
             if n.0 >= 0 && n.1 > 0 {
                 let (s, a, c) = *n;
                 drop(n);
                 self.line(s as f64 + 0.999, &format!("OUT rate: {a}/с (змінених {c})"));
-                n = self.out_n.lock().unwrap();
+                n = self.out_n.lock();
             }
             *n = (sec, 0, 0);
         }
@@ -98,7 +99,7 @@ impl Tracer {
 
     /// Output-репорт 0x02 (з id на початку).
     pub fn out_report(&self, t: f64, d: &[u8]) {
-        let mut prev = self.prev_out.lock().unwrap();
+        let mut prev = self.prev_out.lock();
         let first = prev.is_empty();
         let mut ch = vec![];
         for (i, &b) in d.iter().enumerate().skip(1) {
@@ -174,7 +175,7 @@ impl Tracer {
     /// Аудіо до пристрою: s16le, 4 канали впереміш.
     pub fn audio(&self, t: f64, pkt: &[u8]) {
         let sec = t.floor() as i64;
-        let mut a = self.au.lock().unwrap();
+        let mut a = self.au.lock();
         if a.sec != sec {
             if a.sec >= 0 && a.frames > 0 {
                 let mut s = format!("AUDIO {:5} кадрів  пік/RMS:", a.frames);
@@ -186,7 +187,7 @@ impl Tracer {
                 *a = AudioAcc { sec, peak: [0; 4], sumsq: [0.0; 4], frames: 0 };
                 drop(a);
                 self.line(at, &s);
-                a = self.au.lock().unwrap();
+                a = self.au.lock();
             }
             a.sec = sec;
         }
@@ -203,7 +204,7 @@ impl Tracer {
     /// Дописати незакриту секунду (аудіо й частоту репортів).
     pub fn finish(&self, t: f64) {
         self.audio(t + 2.0, &[]);
-        let n = *self.out_n.lock().unwrap();
+        let n = *self.out_n.lock();
         if n.0 >= 0 && n.1 > 0 {
             self.line(n.0 as f64 + 0.999, &format!("OUT rate: {}/с (змінених {})", n.1, n.2));
         }
@@ -212,7 +213,7 @@ impl Tracer {
     }
 
     pub fn flush(&self) {
-        let _ = self.w.lock().unwrap().flush();
+        let _ = self.w.lock().flush();
     }
 }
 

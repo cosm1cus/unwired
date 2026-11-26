@@ -11,7 +11,8 @@ use eframe::egui::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, OnceLock};
+use parking_lot::Mutex;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 
@@ -129,13 +130,13 @@ pub fn request_repaint() {
 
 /// Згорнуте вікно ховати в трей (налаштування).
 pub fn minimize_to_tray() -> bool {
-    SHARED.get().map(|s| s.settings.lock().unwrap().minimize_to_tray).unwrap_or(true)
+    SHARED.get().map(|s| s.settings.lock().minimize_to_tray).unwrap_or(true)
 }
 
 /// Підказка на іконці в треї: стан слотів.
 pub fn tray_tooltip() -> String {
     let Some(sh) = SHARED.get() else { return TITLE.into() };
-    let st = sh.status.lock().unwrap().clone();
+    let st = sh.status.lock().clone();
     let bridges = sh.bridges.get().cloned().unwrap_or_default();
     let mut parts = Vec::new();
     for (i, v) in st.slots.iter().enumerate() {
@@ -171,7 +172,7 @@ fn repaint() {
 /// Подія для журналу у вікні (англійською).
 pub fn event(kind: Kind, text: impl Into<String>) {
     let Some(sh) = SHARED.get() else { return };
-    let mut ev = sh.events.lock().unwrap();
+    let mut ev = sh.events.lock();
     ev.push_back(Event { time: clock(), kind, text: text.into() });
     while ev.len() > 300 {
         ev.pop_front();
@@ -182,7 +183,7 @@ pub fn event(kind: Kind, text: impl Into<String>) {
 
 pub fn update(f: impl FnOnce(&mut Status)) {
     if let Some(sh) = SHARED.get() {
-        f(&mut sh.status.lock().unwrap());
+        f(&mut sh.status.lock());
         repaint();
     }
 }
@@ -612,7 +613,7 @@ impl eframe::App for App {
             self.minimize = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
-        let st = self.sh.status.lock().unwrap().clone();
+        let st = self.sh.status.lock().clone();
         let bridges = self.sh.bridges.get().cloned().unwrap_or_default();
 
         // щойно підключений геймпад — показати, якщо зараз вибрано порожній слот
@@ -646,7 +647,7 @@ impl eframe::App for App {
         self.settings_window(&ctx, &st);
         if !self.settings_open && self.chord_rec.take().is_some() {
             // вікно закрили посеред запису комбінації — повертаємо збережене
-            let s = self.sh.settings.lock().unwrap().clone();
+            let s = self.sh.settings.lock().clone();
             crate::pcmode::configure(s.pc_control, &s.pc_chord, s.pc_speed);
         }
         self.forget_modal(&ctx);
@@ -792,7 +793,7 @@ impl App {
             if !self.log_open {
                 return;
             }
-            let ev = self.sh.events.lock().unwrap();
+            let ev = self.sh.events.lock();
             egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 if ev.is_empty() {
@@ -906,7 +907,7 @@ impl App {
     }
 
     fn tests(&mut self, ui: &mut Ui, i: usize, b: &Arc<Bridge>) {
-        let speaker = self.sh.settings.lock().unwrap().speaker;
+        let speaker = self.sh.settings.lock().speaker;
         egui::Grid::new("tests").num_columns(2).spacing([18.0, 12.0]).show(ui, |ui| {
             ui.label(RichText::new("Haptics").color(WEAK));
             ui.horizontal(|ui| {
@@ -1050,7 +1051,7 @@ impl App {
             .frame(Frame::new().fill(CARD).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(18)))
             .show(ctx, |ui| {
                 ui.set_width(340.0);
-                let mut s = self.sh.settings.lock().unwrap().clone();
+                let mut s = self.sh.settings.lock().clone();
                 let before = s.clone();
 
                 section(ui, "HAPTICS");
@@ -1243,7 +1244,7 @@ impl App {
                         let _ = std::fs::remove_file(crate::base_dir().join("data").join("live_profile.txt"));
                     }
                     s.save();
-                    *self.sh.settings.lock().unwrap() = s;
+                    *self.sh.settings.lock() = s;
                 }
             });
         if !open {

@@ -3,7 +3,7 @@
 //! R2 / натискання тачпада — ліва кнопка, L2 — права, ✕ — Enter, ○ — Esc, хрестовина — стрілки.
 //! Поки режим увімкнений, гра бачить геймпад у спокої (стіки по центру, нічого не натиснуто).
 
-use std::sync::Mutex;
+use parking_lot::Mutex;
 use std::time::{Duration, Instant};
 
 /// (назва, байт USB-інпуту, маска). Хрестовину рахуємо окремо — з «капелюшка» в байті 8.
@@ -96,7 +96,7 @@ static CFG: Mutex<Config> = Mutex::new(Config { enabled: true, chord: (1 << 12) 
 
 pub fn configure(enabled: bool, chord: &str, speed: f32) {
     let c = parse_chord(chord);
-    let mut g = CFG.lock().unwrap();
+    let mut g = CFG.lock();
     g.enabled = enabled;
     if c.count_ones() >= 2 {
         g.chord = c;
@@ -129,7 +129,7 @@ const PS_HOLD: Duration = Duration::from_millis(200);
 impl PcState {
     /// Обробити свіжий інпут. Повертає Some(увімкнено), якщо режим щойно перемкнувся.
     pub fn process(&mut self, d: &[u8]) -> Option<bool> {
-        let cfg = *CFG.lock().unwrap();
+        let cfg = *CFG.lock();
         let now = Instant::now();
         let b = pressed(d);
         self.mask &= b;

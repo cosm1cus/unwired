@@ -36,7 +36,8 @@ use keys::KeyStore;
 use log::{info, warn, LevelFilter};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 
@@ -81,7 +82,7 @@ impl log::Log for Logger {
         if !self.enabled(r.metadata()) {
             return;
         }
-        let _ = self.tx.lock().unwrap().send(format!("{}\n", r.args()));
+        let _ = self.tx.lock().send(format!("{}\n", r.args()));
     }
     fn flush(&self) {}
 }
@@ -239,6 +240,45 @@ fn parse_args() -> Result<Args> {
         }
     }
     Ok(a)
+}
+
+/// Скільки панік було за сеанс.
+pub static PANICS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Паніка будь-якого потоку — у лог. Віконний exe не має консолі, тож інакше вона зникала
+/// безслідно, а потік просто переставав працювати. Тут лише лог: вікно й інші м'ютекси не
+/// чіпаємо — потік, що панікує, може ще тримати їх.
+fn install_panic_log() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        PANICS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let th = std::thread::current();
+        let msg = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "?".into());
+        let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+        log::error!("!! ПАНІКА в потоці «{}»: {msg} ({at})", th.name().unwrap_or("без назви"));
+        default(info);
+    }));
+}
+
+/// Запускає `body` знову, якщо він запанікував (стан м'ютексів parking_lot не «отруюється»,
+/// тож після перезапуску потік працює з тими самими даними). `body` не має повертатися;
+/// якщо повернувся — виходимо. Між перезапусками пауза, щоб постійна паніка не крутила CPU.
+pub fn run_restarting(name: &str, pause: Duration, mut body: impl FnMut()) {
+    loop {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut body)) {
+            Ok(()) => return,
+            Err(_) => {
+                log::warn!("  потік «{name}» перезапускається після паніки");
+                ui::event(ui::Kind::Warn, format!("Internal error in the {name} thread — restarted it. Details are in the log."));
+                std::thread::sleep(pause);
+            }
+        }
+    }
 }
 
 /// Розмір логу, після якого він переїжджає в *_old.txt і починається заново.
@@ -438,6 +478,7 @@ fn main() {
     let logger = Box::leak(Box::new(Logger { tx: Mutex::new(ltx), level }));
     let _ = log::set_logger(logger);
     log::set_max_level(level);
+    install_panic_log();
 
     info!("DS5 Bridge {} — {}", env!("CARGO_PKG_VERSION"), if gui { "вікно" } else { "консоль" });
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(3).enable_all().build().unwrap();
@@ -588,7 +629,7 @@ async fn start_stack(args: &Args, router: Option<Router>, reset_usb: bool) -> Re
     let (tx, events) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         while let Some(ev) = hrx.recv().await {
-            let route = |h: u16| router.as_ref().and_then(|r| r.lock().unwrap().get(&h).cloned());
+            let route = |h: u16| router.as_ref().and_then(|r| r.lock().get(&h).cloned());
             match ev {
                 HostEvent::Interrupt { handle, data } => match route(handle) {
                     Some(b) => b.on_bt_interrupt(&data),
@@ -905,6 +946,32 @@ async fn run_bt_test(args: Args) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restarting_thread_survives_panic() {
+        let mut runs = 0;
+        run_restarting("test", Duration::ZERO, || {
+            runs += 1;
+            if runs < 3 {
+                panic!("навмисна паніка {runs}");
+            }
+        });
+        assert_eq!(runs, 3, "двічі перезапущено, втретє завершився сам");
+    }
+
+    #[test]
+    fn mutex_is_not_poisoned_by_panic() {
+        let m = Arc::new(Mutex::new(1));
+        let m2 = m.clone();
+        let r = std::thread::spawn(move || {
+            let mut g = m2.lock();
+            *g = 2;
+            panic!("паніка з м'ютексом у руках");
+        })
+        .join();
+        assert!(r.is_err());
+        assert_eq!(*m.lock(), 2, "інші потоки й далі працюють з даними");
+    }
 
     #[test]
     fn log_sibling_names() {

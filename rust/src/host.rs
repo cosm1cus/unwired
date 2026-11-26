@@ -8,7 +8,8 @@ use anyhow::{anyhow, bail, Result};
 use log::{debug, info, warn};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, Notify};
 
@@ -167,13 +168,13 @@ impl Host {
             let h = host.clone();
             let t = tokio::spawn(async move {
                 while let Some(req) = cmd_rx.recv().await {
-                    h.st.lock().unwrap().pending_cmd = Some((req.opcode, req.resp));
+                    h.st.lock().pending_cmd = Some((req.opcode, req.resp));
                     if h.dongle.cmd_tx.send(req.pkt).is_err() {
                         return;
                     }
                     let done = tokio::time::timeout(Duration::from_secs(3), h.cmd_done.notified()).await;
                     if done.is_err() {
-                        let p = h.st.lock().unwrap().pending_cmd.take();
+                        let p = h.st.lock().pending_cmd.take();
                         if let Some((op, Some(tx))) = p {
                             let _ = tx.send(Err(anyhow!("команда {op:#06x}: немає відповіді від донгла")));
                         }
@@ -181,7 +182,7 @@ impl Host {
                     }
                 }
             });
-            host.tasks.lock().unwrap().push(t);
+            host.tasks.lock().push(t);
         }
         // Події та ACL
         {
@@ -195,14 +196,14 @@ impl Host {
                     }
                 }
             });
-            host.tasks.lock().unwrap().push(t);
+            host.tasks.lock().push(t);
         }
         (host, ev_rx)
     }
 
     /// Зупинити хост і звільнити донгл.
     pub fn shutdown(&self) {
-        for t in self.tasks.lock().unwrap().drain(..) {
+        for t in self.tasks.lock().drain(..) {
             t.abort();
         }
         self.dongle.close();
@@ -219,7 +220,7 @@ impl Host {
     }
     /// Сполучаємо цю адресу заново: на запит ключа відповідаємо «немає» (лише для неї).
     pub fn set_pairing(&self, addr: Option<Addr>) {
-        self.st.lock().unwrap().pairing = addr;
+        self.st.lock().pairing = addr;
     }
 
     /// Як часто донгл слухає ефір: (інтервал, вікно) у одиницях 0.625 мс.
@@ -284,10 +285,10 @@ impl Host {
             self.hci_version.store(v[1], Ordering::Relaxed);
         }
         let a = self.command_ok(hci::OP_READ_BD_ADDR, &[]).await?;
-        *self.local_addr.lock().unwrap() = Addr::from_le(&a[1..7]);
+        *self.local_addr.lock() = Addr::from_le(&a[1..7]);
         let b = self.command_ok(hci::OP_READ_BUFFER_SIZE, &[]).await?;
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.st.lock();
             st.acl.max_len = le16(&b, 1) as usize;
             st.acl.credits = le16(&b, 4) as usize;
             info!("ACL-буфери донгла: {} × {} байт", st.acl.credits, st.acl.max_len);
@@ -317,13 +318,13 @@ impl Host {
     }
 
     pub fn local_address(&self) -> Addr {
-        *self.local_addr.lock().unwrap()
+        *self.local_addr.lock()
     }
 
     pub async fn read_bd_addr(&self) -> Result<Addr> {
         let a = self.command_ok(hci::OP_READ_BD_ADDR, &[]).await?;
         let addr = Addr::from_le(&a[1..7]);
-        *self.local_addr.lock().unwrap() = addr;
+        *self.local_addr.lock() = addr;
         Ok(addr)
     }
 
@@ -339,28 +340,28 @@ impl Host {
     }
 
     pub async fn set_connectable(&self, on: bool) -> Result<()> {
-        self.st.lock().unwrap().scan_on = on;
+        self.st.lock().scan_on = on;
         self.command_ok(hci::OP_WRITE_SCAN_ENABLE, &[if on { 0x02 } else { 0x00 }]).await?;
         Ok(())
     }
 
     pub async fn create_connection(&self, addr: Addr, timeout: Duration) -> Result<u16> {
         let (tx, rx) = oneshot::channel();
-        self.st.lock().unwrap().connect_waiters.insert(addr, tx);
+        self.st.lock().connect_waiters.insert(addr, tx);
         let mut p = addr.0.to_vec();
         // packet types (DM/DH 1/3/5), R2, reserved, clock offset, role switch заборонено:
         // донгл лишається master (так контролер шле звіти частіше)
         p.extend_from_slice(&[0x18, 0xCC, 0x02, 0x00, 0x00, 0x00, 0x00]);
         let st = self.command(hci::OP_CREATE_CONNECTION, &p).await?;
         if st.first() != Some(&0) {
-            self.st.lock().unwrap().connect_waiters.remove(&addr);
+            self.st.lock().connect_waiters.remove(&addr);
             bail!("Create_Connection: {}", hci::error_name(st[0]));
         }
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(r)) => r,
             Ok(Err(_)) => bail!("перервано"),
             Err(_) => {
-                self.st.lock().unwrap().connect_waiters.remove(&addr);
+                self.st.lock().connect_waiters.remove(&addr);
                 let _ = self.command(hci::OP_CREATE_CONNECTION_CANCEL, &addr.0).await;
                 bail!("контролер не відповів")
             }
@@ -369,7 +370,7 @@ impl Host {
 
     pub async fn authenticate(&self, handle: u16) -> Result<()> {
         let (tx, rx) = oneshot::channel();
-        self.st.lock().unwrap().auth_waiters.insert(handle, tx);
+        self.st.lock().auth_waiters.insert(handle, tx);
         self.command_ok(hci::OP_AUTHENTICATION_REQUESTED, &handle.to_le_bytes()).await?;
         let s = tokio::time::timeout(Duration::from_secs(30), rx).await??;
         if s != 0 {
@@ -379,11 +380,11 @@ impl Host {
     }
 
     pub async fn encrypt(&self, handle: u16) -> Result<()> {
-        if self.st.lock().unwrap().conns.get(&handle).map(|c| c.encrypted).unwrap_or(false) {
+        if self.st.lock().conns.get(&handle).map(|c| c.encrypted).unwrap_or(false) {
             return Ok(());
         }
         let (tx, rx) = oneshot::channel();
-        self.st.lock().unwrap().enc_waiters.insert(handle, tx);
+        self.st.lock().enc_waiters.insert(handle, tx);
         let mut p = handle.to_le_bytes().to_vec();
         p.push(1);
         self.command_ok(hci::OP_SET_CONNECTION_ENCRYPTION, &p).await?;
@@ -419,17 +420,17 @@ impl Host {
     }
 
     pub fn connection(&self, handle: u16) -> Option<(Addr, u8)> {
-        self.st.lock().unwrap().conns.get(&handle).map(|c| (c.addr, c.role))
+        self.st.lock().conns.get(&handle).map(|c| (c.addr, c.role))
     }
     /// Чи не вдалася щойно (за 3 с) зміна ролі з цим геймпадом.
     pub fn role_failed_recently(&self, addr: Addr) -> bool {
-        self.st.lock().unwrap().role_failed.get(&addr).map(|t| t.elapsed() < Duration::from_secs(3)).unwrap_or(false)
+        self.st.lock().role_failed.get(&addr).map(|t| t.elapsed() < Duration::from_secs(3)).unwrap_or(false)
     }
     pub fn handles(&self) -> Vec<u16> {
-        self.st.lock().unwrap().conns.keys().copied().collect()
+        self.st.lock().conns.keys().copied().collect()
     }
     pub fn hid_open(&self, handle: u16) -> bool {
-        let st = self.st.lock().unwrap();
+        let st = self.st.lock();
         st.conns
             .get(&handle)
             .map(|c| c.channel_for_psm(PSM_HID_CONTROL).is_some() && c.channel_for_psm(PSM_HID_INTERRUPT).is_some())
@@ -439,12 +440,12 @@ impl Host {
     // ------------------------------------------------------------------ ACL / L2CAP
     /// Пакетів для з'єднання, ще не підтверджених донглом (у черзі + в дорозі).
     pub fn acl_pending(&self, handle: u16) -> usize {
-        let st = self.st.lock().unwrap();
+        let st = self.st.lock();
         st.acl.in_flight.get(&handle).copied().unwrap_or(0)
             + st.acl.queue.iter().filter(|(h, _)| *h == handle).count()
     }
     pub fn acl_totals(&self) -> (u64, u64) {
-        let st = self.st.lock().unwrap();
+        let st = self.st.lock();
         (st.acl.sent_total, st.acl.completed_total)
     }
 
@@ -497,7 +498,7 @@ impl Host {
     pub async fn l2cap_connect(&self, handle: u16, psm: u16) -> Result<()> {
         let (tx, rx) = oneshot::channel();
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.st.lock();
             let conn = st.conns.get_mut(&handle).ok_or_else(|| anyhow!("немає з'єднання"))?;
             let local = conn.next_cid;
             conn.next_cid += 1;
@@ -512,7 +513,7 @@ impl Host {
     }
 
     fn send_on_psm(&self, handle: u16, psm: u16, data: &[u8]) -> bool {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock();
         let Some(remote) = st.conns.get(&handle).and_then(|c| c.channel_for_psm(psm)).map(|x| x.1) else {
             return false;
         };
@@ -547,7 +548,7 @@ impl Host {
                 if op == 0 {
                     return;
                 }
-                let pend = self.st.lock().unwrap().pending_cmd.take();
+                let pend = self.st.lock().pending_cmd.take();
                 match pend {
                     Some((pop, tx)) if pop == op => {
                         if let Some(tx) = tx {
@@ -556,7 +557,7 @@ impl Host {
                     }
                     other => {
                         debug!("Command Complete {op:#06x} без очікування");
-                        self.st.lock().unwrap().pending_cmd = other;
+                        self.st.lock().pending_cmd = other;
                         return;
                     }
                 }
@@ -567,7 +568,7 @@ impl Host {
                 if op == 0 {
                     return;
                 }
-                let pend = self.st.lock().unwrap().pending_cmd.take();
+                let pend = self.st.lock().pending_cmd.take();
                 match pend {
                     Some((pop, tx)) if pop == op => {
                         if p[0] != 0 {
@@ -578,7 +579,7 @@ impl Host {
                         }
                     }
                     other => {
-                        self.st.lock().unwrap().pending_cmd = other;
+                        self.st.lock().pending_cmd = other;
                         return;
                     }
                 }
@@ -591,7 +592,7 @@ impl Host {
                     // половину часу сканує, і зміна ролі зривається (ROLE_SWITCH_FAILED), після
                     // чого Barrot сам рве зв'язок. Через 3 с слухання повертаємо.
                     let (scan, switch) = {
-                        let mut st = self.st.lock().unwrap();
+                        let mut st = self.st.lock();
                         st.role_failed.retain(|_, t| t.elapsed() < Duration::from_secs(30));
                         (st.scan_on, !st.role_failed.contains_key(&addr))
                     };
@@ -600,7 +601,7 @@ impl Host {
                         let h = self.clone();
                         tokio::spawn(async move {
                             tokio::time::sleep(Duration::from_secs(3)).await;
-                            if h.st.lock().unwrap().scan_on {
+                            if h.st.lock().scan_on {
                                 h.command_nowait(hci::OP_WRITE_SCAN_ENABLE, &[0x02]);
                             }
                         });
@@ -625,7 +626,7 @@ impl Host {
                 let status = p[0];
                 let handle = le16(p, 1) & 0x0FFF;
                 let addr = Addr::from_le(&p[3..9]);
-                let waiter = self.st.lock().unwrap().connect_waiters.remove(&addr);
+                let waiter = self.st.lock().connect_waiters.remove(&addr);
                 if status != 0 {
                     if waiter.is_none() {
                         info!("  {} {addr}: вхідне з'єднання не вдалося: {}", ts(), hci::err(status));
@@ -638,7 +639,7 @@ impl Host {
                 }
                 let initiated = waiter.is_some();
                 {
-                    let mut st = self.st.lock().unwrap();
+                    let mut st = self.st.lock();
                     // ми кличемо — ми master; контролер кличе — ми slave, доки не прийде Role Change
                     let role = st.early_roles.remove(&addr).unwrap_or(if initiated {
                         hci::ROLE_CENTRAL
@@ -658,7 +659,7 @@ impl Host {
                 let handle = le16(p, 1) & 0x0FFF;
                 let reason = p[3];
                 let conn = {
-                    let mut st = self.st.lock().unwrap();
+                    let mut st = self.st.lock();
                     let c = st.conns.remove(&handle);
                     let fl = st.acl.in_flight.remove(&handle).unwrap_or(0);
                     st.acl.credits += fl; // донгл звільнив буфери цього з'єднання
@@ -691,10 +692,10 @@ impl Host {
                     if p[7] == hci::ROLE_CENTRAL { "головний" } else { "підлеглий" }
                 );
                 if p[0] != 0 {
-                    self.st.lock().unwrap().role_failed.insert(addr, Instant::now());
+                    self.st.lock().role_failed.insert(addr, Instant::now());
                 }
                 if p[0] == 0 {
-                    let mut st = self.st.lock().unwrap();
+                    let mut st = self.st.lock();
                     let mut found = false;
                     for c in st.conns.values_mut() {
                         if c.addr == addr {
@@ -710,7 +711,7 @@ impl Host {
             }
             hci::EV_NUM_COMPLETED_PACKETS if !p.is_empty() => {
                 let n = p[0] as usize;
-                let mut st = self.st.lock().unwrap();
+                let mut st = self.st.lock();
                 for i in 0..n {
                     if p.len() < 1 + 4 * (i + 1) {
                         break;
@@ -727,7 +728,7 @@ impl Host {
             }
             hci::EV_LINK_KEY_REQUEST if p.len() >= 6 => {
                 let addr = Addr::from_le(&p[0..6]);
-                let pairing = self.st.lock().unwrap().pairing == Some(addr);
+                let pairing = self.st.lock().pairing == Some(addr);
                 match if pairing { None } else { self.keys.get(addr) } {
                     Some(k) => {
                         let mut d = addr.0.to_vec();
@@ -767,13 +768,13 @@ impl Host {
             }
             hci::EV_AUTHENTICATION_COMPLETE if p.len() >= 3 => {
                 let handle = le16(p, 1) & 0x0FFF;
-                if let Some(w) = self.st.lock().unwrap().auth_waiters.remove(&handle) {
+                if let Some(w) = self.st.lock().auth_waiters.remove(&handle) {
                     let _ = w.send(p[0]);
                 }
             }
             hci::EV_ENCRYPTION_CHANGE if p.len() >= 4 => {
                 let handle = le16(p, 1) & 0x0FFF;
-                let mut st = self.st.lock().unwrap();
+                let mut st = self.st.lock();
                 if p[0] == 0 {
                     if let Some(c) = st.conns.get_mut(&handle) {
                         c.encrypted = p[3] != 0;
@@ -852,7 +853,7 @@ impl Host {
         let pb = (hdr >> 12) & 0x3;
         let data = &pkt[4..];
         let pdu = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.st.lock();
             let Some(conn) = st.conns.get_mut(&handle) else { return };
             if pb == 0b10 || pb == 0b00 {
                 conn.rx_buf.clear();
@@ -882,7 +883,7 @@ impl Host {
             return;
         }
         let psm = {
-            let st = self.st.lock().unwrap();
+            let st = self.st.lock();
             st.conns.get(&handle).and_then(|c| c.channels.get(&cid)).map(|c| c.psm)
         };
         match psm {
@@ -908,7 +909,7 @@ impl Host {
     }
 
     fn on_signal(&self, handle: u16, code: u8, id: u8, d: &[u8]) {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock();
         let st = &mut *st;
         match code {
             // Connection Request
@@ -1088,7 +1089,7 @@ impl Host {
             0x06 => vec![0x07, tid[0], tid[1], 0x00, 0x05, 0x00, 0x02, 0x35, 0x00, 0x00],
             _ => vec![0x01, tid[0], tid[1], 0x00, 0x02, 0x00, 0x03],
         };
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock();
         let remote = st.conns.get(&handle).and_then(|c| c.channels.get(&cid)).map(|c| c.remote);
         if let Some(r) = remote {
             Self::send_l2cap_locked(&mut st, &self.dongle, handle, r, &resp);

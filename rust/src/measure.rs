@@ -13,7 +13,8 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const SR: f32 = 48_000.0;
@@ -206,8 +207,8 @@ impl Mic {
             cfg.config(),
             move |x: &[f32], _| {
                 let now = t0.elapsed().as_micros() as u64;
-                let mut d = d2.lock().unwrap();
-                t2.lock().unwrap().push((now, (d.len() / ch) as u64));
+                let mut d = d2.lock();
+                t2.lock().push((now, (d.len() / ch) as u64));
                 d.extend_from_slice(x);
             },
             |e| println!("  !! мікрофон: {e}"),
@@ -219,11 +220,11 @@ impl Mic {
 
     fn finish(self, dir: &Path) -> Result<usize> {
         drop(self.stream);
-        let d = self.data.lock().unwrap();
+        let d = self.data.lock();
         write_wav(&dir.join("mic.wav"), self.ch, self.rate, &d)?;
         let mut f = std::io::BufWriter::new(std::fs::File::create(dir.join("mic_times.csv"))?);
         writeln!(f, "host_us,frame")?;
-        for (t, n) in self.times.lock().unwrap().iter() {
+        for (t, n) in self.times.lock().iter() {
             writeln!(f, "{t},{n}")?;
         }
         Ok(d.len() / self.ch)
@@ -306,7 +307,7 @@ impl Imu {
                         let t = t0.elapsed().as_micros() as u64;
                         let mut r = [0u8; 64];
                         r.copy_from_slice(&buf[..64]);
-                        r2.lock().unwrap().push((t, r));
+                        r2.lock().push((t, r));
                     }
                     Ok(_) => {}
                     Err(e) => {
@@ -324,7 +325,7 @@ impl Imu {
         if let Some(t) = self.th.take() {
             let _ = t.join();
         }
-        std::mem::take(&mut self.rows.lock().unwrap())
+        std::mem::take(&mut self.rows.lock())
     }
 }
 
@@ -420,7 +421,7 @@ pub fn run(label: &str, mic_want: Option<&str>) -> Result<()> {
             let ts = info.timestamp();
             let lat = ts.playback.saturating_duration_since(ts.callback).as_micros() as u64;
             let p = p2.load(Ordering::Relaxed) as usize;
-            l2.lock().unwrap().push((now, p as u64, lat));
+            l2.lock().push((now, p as u64, lat));
             let mut k = p;
             for fr in data.chunks_exact_mut(4) {
                 let s = f2.get(k).copied().unwrap_or([0.0; 4]);
@@ -482,7 +483,7 @@ pub fn run(label: &str, mic_want: Option<&str>) -> Result<()> {
     drop(f);
     let mut f = std::io::BufWriter::new(std::fs::File::create(dir.join("play.csv"))?);
     writeln!(f, "host_us,frame,est_latency_us")?;
-    for (t, p, l) in play_log.lock().unwrap().iter() {
+    for (t, p, l) in play_log.lock().iter() {
         writeln!(f, "{t},{p},{l}")?;
     }
     drop(f);
@@ -527,7 +528,7 @@ pub fn record_game(sec: u64) -> Result<()> {
     let stream = dev.build_input_stream::<f32, _, _>(
         cfg.config(),
         move |data: &[f32], _| {
-            let mut b = b2.lock().unwrap();
+            let mut b = b2.lock();
             for fr in data.chunks_exact(4) {
                 if !s2.load(Ordering::Relaxed) {
                     if fr[2].abs() + fr[3].abs() < 1e-4 {
@@ -542,14 +543,14 @@ pub fn record_game(sec: u64) -> Result<()> {
         None,
     )?;
     stream.play()?;
-    while buf.lock().unwrap().len() < sec as usize * 48_000 {
+    while buf.lock().len() < sec as usize * 48_000 {
         std::thread::sleep(Duration::from_millis(200));
-        let n = buf.lock().unwrap().len();
+        let n = buf.lock().len();
         print!("\r  {:.1} / {sec} с ", n as f32 / SR);
         let _ = std::io::stdout().flush();
     }
     drop(stream);
-    let b = buf.lock().unwrap();
+    let b = buf.lock();
     let dir = out_dir();
     std::fs::create_dir_all(&dir)?;
     let p = dir.join("game.wav");
@@ -669,7 +670,7 @@ fn play_frames(dev: &cpal::Device, cfg: &cpal::SupportedStreamConfig, frames: Ve
         move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
             let now = t0.elapsed().as_micros() as f64;
             let p = p2.load(Ordering::Relaxed) as usize;
-            l2.lock().unwrap().push((now, p as f64));
+            l2.lock().push((now, p as f64));
             let mut k = p;
             for fr in data.chunks_exact_mut(4) {
                 fr.copy_from_slice(&f2.get(k).copied().unwrap_or([0.0; 4]));
@@ -686,7 +687,7 @@ fn play_frames(dev: &cpal::Device, cfg: &cpal::SupportedStreamConfig, frames: Ve
     }
     std::thread::sleep(Duration::from_millis(600));
     drop(stream);
-    let v = std::mem::take(&mut *log.lock().unwrap());
+    let v = std::mem::take(&mut *log.lock());
     Ok(v)
 }
 
@@ -776,7 +777,7 @@ pub fn suite() -> Result<()> {
         let st = d.build_input_stream::<f32, _, _>(
             c.config(),
             move |x: &[f32], _| {
-                let mut g = l.lock().unwrap();
+                let mut g = l.lock();
                 for v in x {
                     g.0 += (*v as f64) * (*v as f64);
                 }
@@ -800,11 +801,11 @@ pub fn suite() -> Result<()> {
         println!("\n=== Режим «{name}» ===");
         std::fs::write(&prof, format!("buffer={buf} jitter=2 send=lock spk={spk}\n"))?;
         std::thread::sleep(Duration::from_secs(4));
-        *ds_lvl.lock().unwrap() = (0.0, 0);
+        *ds_lvl.lock() = (0.0, 0);
         let (ta, a) = bridge_stats()?;
         let play = play_frames(&dev, &cfg, frames.clone(), t0)?;
         let (tb, b) = bridge_stats()?;
-        let (lv, ln) = *ds_lvl.lock().unwrap();
+        let (lv, ln) = *ds_lvl.lock();
         let secs = (tb - ta).max(1.0);
         let d = |k: &str| (stat(&b, k) - stat(&a, k)) / secs;
         let mut r = PhaseResult {
@@ -847,10 +848,10 @@ pub fn suite() -> Result<()> {
     let ch = pc_mic.ch;
     let mic_rate = pc_mic.rate as f64;
     let mic_x: Vec<f32> = {
-        let d = pc_mic.data.lock().unwrap();
+        let d = pc_mic.data.lock();
         d.chunks_exact(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect()
     };
-    let mic_times: Vec<(f64, f64)> = pc_mic.times.lock().unwrap().iter().map(|&(t, f)| (f as f64, t as f64)).collect();
+    let mic_times: Vec<(f64, f64)> = pc_mic.times.lock().iter().map(|&(t, f)| (f as f64, t as f64)).collect();
     let name_pc = pc_mic.name.clone();
     pc_mic.finish(&dir)?;
     let (ma, mb) = fit(&mic_times); // host_us = ma*frame + mb
