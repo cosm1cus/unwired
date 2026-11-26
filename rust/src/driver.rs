@@ -426,14 +426,21 @@ pub fn disable_quick_edit() {
 }
 
 pub fn find_usbip() -> Option<String> {
-    let cands = ["C:\\Program Files\\USBip\\usbip.exe"];
-    for c in cands {
-        if std::path::Path::new(c).exists() {
-            return Some(c.to_string());
-        }
+    let pf = crate::elevate::program_files();
+    let std_path = pf.join("USBip").join("usbip.exe");
+    if std_path.exists() {
+        return Some(std_path.to_string_lossy().into_owned());
     }
+    // З правами адміністратора — лише з Program Files, куди без адміністратора нічого не покласти:
+    // інакше чужий usbip.exe із теки в PATH користувача запустився б від адміністратора.
+    let elevated = crate::elevate::is_elevated();
+    let pf_lc = format!("{}\\", pf.to_string_lossy().to_lowercase());
+    let trusted = |d: &std::path::Path| d.to_string_lossy().to_lowercase().starts_with(&pf_lc);
     if let Ok(path) = std::env::var("PATH") {
         for d in std::env::split_paths(&path) {
+            if elevated && !trusted(&d) {
+                continue;
+            }
             for n in ["usbip.exe", "usbip"] {
                 let p = d.join(n);
                 if p.exists() {

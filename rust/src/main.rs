@@ -241,8 +241,15 @@ fn parse_args() -> Result<Args> {
     Ok(a)
 }
 
+/// Папка моста (data\, logs\). Задачі з правами адміністратора запускають захищену копію exe
+/// з Program Files — вона бере справжню папку з файлу поруч із собою (див. elevate.rs).
 fn base_dir() -> PathBuf {
-    std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_else(|| ".".into())
+    static HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| {
+        let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_else(|| ".".into());
+        elevate::installed_home(&exe_dir).unwrap_or(exe_dir)
+    })
+    .clone()
 }
 
 fn main() {

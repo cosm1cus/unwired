@@ -180,8 +180,7 @@ fn stamp() -> String {
 }
 
 pub fn trace_dir() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_default();
-    exe.parent().unwrap_or(Path::new(".")).join("logs").join("trace")
+    crate::base_dir().join("logs").join("trace")
 }
 
 pub fn new_trace_path(kind: &str) -> PathBuf {

@@ -3,15 +3,135 @@
 //! заводить у Планувальнику завдань дві задачі з «найвищими правами»:
 //!   «DS5 Bridge»            — запуск на вимогу (звичайний запуск exe її й викликає);
 //!   «DS5 Bridge Autostart»  — при вході в Windows, згорнутим (галочка в налаштуваннях).
+//!
+//! Задачі запускають не exe з папки моста (її може змінити будь-яка програма без прав
+//! адміністратора — і тихо отримати адміністратора через задачу), а захищену копію в
+//! `Program Files\DS5 Bridge\`. Поруч із копією — `home.txt` зі шляхом до папки моста
+//! (data\, logs\). Обидва файли може записати лише адміністратор. Якщо exe у папці моста
+//! змінився (нова збірка) або папку перенесли, задача не запускається: один раз з'являється
+//! запит UAC, і адмінський процес оновлює копію.
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub const TASK: &str = "DS5 Bridge";
 pub const TASK_AUTO: &str = "DS5 Bridge Autostart";
 const NO_WINDOW: u32 = 0x0800_0000;
+const INSTALL_DIR: &str = "DS5 Bridge";
+const EXE_NAME: &str = "ds5-bridge.exe";
+const HOME_FILE: &str = "home.txt";
+
+/// Program Files — від системи, а не зі змінної середовища (її користувач може підмінити).
+#[cfg(windows)]
+pub fn program_files() -> PathBuf {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath};
+    unsafe {
+        let mut p: *mut u16 = std::ptr::null_mut();
+        let hr = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, std::ptr::null_mut(), &mut p);
+        let mut out = None;
+        if hr >= 0 && !p.is_null() {
+            let mut n = 0;
+            while *p.add(n) != 0 {
+                n += 1;
+            }
+            out = Some(PathBuf::from(String::from_utf16_lossy(std::slice::from_raw_parts(p, n))));
+        }
+        if !p.is_null() {
+            CoTaskMemFree(p as *const core::ffi::c_void);
+        }
+        out.unwrap_or_else(|| PathBuf::from("C:\\Program Files"))
+    }
+}
+#[cfg(not(windows))]
+pub fn program_files() -> PathBuf {
+    PathBuf::from("/opt")
+}
+
+/// Захищена копія exe, яку запускають задачі.
+pub fn secure_exe_path() -> PathBuf {
+    program_files().join(INSTALL_DIR).join(EXE_NAME)
+}
+
+/// Папка моста для exe, запущеного з `exe_dir`: якщо поруч лежить home.txt (захищена копія) —
+/// шлях із нього, інакше None (папка моста — там, де exe).
+pub fn installed_home(exe_dir: &Path) -> Option<PathBuf> {
+    let s = std::fs::read_to_string(exe_dir.join(HOME_FILE)).ok()?;
+    let p = PathBuf::from(s.trim_start_matches('\u{feff}').trim());
+    (p.is_absolute() && p.is_dir()).then_some(p)
+}
+
+fn same_content(a: &Path, b: &Path) -> bool {
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(ma), Ok(mb)) if ma.len() == mb.len() => {}
+        _ => return false,
+    }
+    matches!((std::fs::read(a), std::fs::read(b)), (Ok(x), Ok(y)) if x == y)
+}
+
+/// Задача запустить те саме, що запустив користувач: копія збігається з цим exe,
+/// а home.txt вказує на цю папку моста.
+pub fn secure_copy_current() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let dst = secure_exe_path();
+    let home = dst.parent().and_then(installed_home);
+    same_content(&exe, &dst) && home.is_some_and(|h| same_dir(&h, &crate::base_dir()))
+}
+
+/// Шляхи Windows не чутливі до регістру (ярлик може дати «c:\…» замість «C:\…»).
+fn same_dir(a: &Path, b: &Path) -> bool {
+    let n = |p: &Path| p.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
+    n(a) == n(b)
+}
+
+/// Покласти цей exe і home.txt у Program Files (лише з правами адміністратора).
+/// Повертає шлях до копії; None — не вдалося (тоді задачі на неї не вказуватимуть).
+fn install_secure_copy() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dst = secure_exe_path();
+    let dir = dst.parent()?.to_path_buf();
+    let home = crate::base_dir();
+    let r: std::io::Result<()> = (|| {
+        std::fs::create_dir_all(&dir)?;
+        if !same_content(&exe, &dst) {
+            let tmp = dir.join(format!("{EXE_NAME}.new"));
+            std::fs::copy(&exe, &tmp)?;
+            if let Err(e) = std::fs::rename(&tmp, &dst) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
+            }
+            log::info!("Захищена копія моста оновлена: {}", dst.display());
+        }
+        if !installed_home(&dir).is_some_and(|h| same_dir(&h, &home)) {
+            let tmp = dir.join(format!("{HOME_FILE}.new"));
+            std::fs::write(&tmp, home.to_string_lossy().as_bytes())?;
+            std::fs::rename(&tmp, dir.join(HOME_FILE))?;
+        }
+        Ok(())
+    })();
+    match r {
+        Ok(()) => Some(dst),
+        Err(e) => {
+            log::warn!("не вдалося оновити захищену копію в {}: {e}", dir.display());
+            None
+        }
+    }
+}
+
+/// Команда, яку запускає задача (None — задачі немає).
+fn task_command(name: &str) -> Option<String> {
+    let mut c = Command::new("schtasks.exe");
+    c.args(["/Query", "/TN", name, "/XML"]);
+    #[cfg(windows)]
+    c.creation_flags(NO_WINDOW);
+    let o = c.output().ok().filter(|o| o.status.success())?;
+    let xml = String::from_utf8_lossy(&o.stdout);
+    let a = xml.find("<Command>")? + "<Command>".len();
+    let b = a + xml[a..].find("</Command>")?;
+    Some(xml[a..b].trim().trim_matches('"').replace("&amp;", "&"))
+}
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -70,8 +190,8 @@ pub fn instance_running() -> bool {
 /// Перезапуститись з правами адміністратора. true — новий процес запущено, цей має вийти.
 #[cfg(windows)]
 pub fn relaunch_elevated(args: &[String]) -> bool {
-    // без аргументів — через задачу: без запиту UAC
-    if args.is_empty() && task_exists(TASK) && schtasks(&["/Run", "/TN", TASK]) {
+    // без аргументів — через задачу: без запиту UAC (лише якщо задача запустить цей самий exe)
+    if args.is_empty() && task_exists(TASK) && secure_copy_current() && schtasks(&["/Run", "/TN", TASK]) {
         return true;
     }
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -152,7 +272,18 @@ pub fn ensure_tasks() {
     if !is_elevated() {
         return;
     }
-    let exe = std::env::current_exe().unwrap_or_default();
+    let Some(exe) = install_secure_copy() else {
+        // задачі, що досі запускають exe з папки, яку може змінити будь-хто, — прибрати
+        let secure = secure_exe_path();
+        for name in [TASK, TASK_AUTO] {
+            if task_command(name).is_some_and(|c| !same_dir(Path::new(&c), &secure)) {
+                let _ = schtasks(&["/Delete", "/TN", name, "/F"]);
+                log::warn!("задачу «{name}» видалено: вона запускала незахищений exe");
+            }
+        }
+        log::warn!("задачі не оновлено — запуск проситиме права адміністратора");
+        return;
+    };
     // стара задача з autostart_on.bat мала тригер входу — це й був автостарт
     let old_logon = {
         let mut c = Command::new("schtasks.exe");
@@ -172,7 +303,7 @@ pub fn ensure_tasks() {
         crate::ui::autostart_reg_clear();
         let _ = set_autostart(true);
     } else if task_exists(TASK_AUTO) {
-        let _ = set_autostart(true); // оновити шлях, якщо папку перенесли
+        let _ = set_autostart(true); // перевести стару задачу на захищену копію
     }
 }
 
@@ -182,8 +313,10 @@ pub fn autostart_get() -> bool {
 
 pub fn set_autostart(on: bool) -> bool {
     if on {
-        let exe = std::env::current_exe().unwrap_or_default();
-        write_task(TASK_AUTO, &exe, "--minimized --from-task", true)
+        match install_secure_copy() {
+            Some(exe) => write_task(TASK_AUTO, &exe, "--minimized --from-task", true),
+            None => false,
+        }
     } else {
         !task_exists(TASK_AUTO) || schtasks(&["/Delete", "/TN", TASK_AUTO, "/F"])
     }
