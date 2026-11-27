@@ -268,6 +268,7 @@ function buildSettings() {
   $('#settingsBody').innerHTML = `
   <div class="group" id="g-haptics"><div class="section-title">Haptics &amp; audio</div>
     ${setRow('wave', 'Haptics strength', '100% feels the same as with a USB cable.', '<div class="slider"><input type="range" min="25" max="200" step="5" id="gain"><b id="gainv"></b></div>')}
+    ${setRow('wave', 'Character', '<span id="charHint"></span>', segs('character', [['authentic', 'Authentic'], ['smooth', 'Smooth']]))}
     ${setRow('clock', 'Latency', '<span id="latHint"></span>', segs('latency', [['low', 'Low'], ['balanced', 'Balanced'], ['reliable', 'Reliable']]))}
     ${setRow('dot', 'Quiet haptics', 'Very faint effects that Bluetooth would round to silence are sent at the weakest strength instead.', tog('quiet_haptics'))}
     ${setRow('note', 'Controller audio', '<span id="audHint"></span>', segs('audio', [['auto', 'Auto'], ['always', 'Always on'], ['off', 'Off']]))}
@@ -298,6 +299,7 @@ function buildSettings() {
   $$('[data-seg]').forEach(s => s.onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
     if (s.dataset.seg === 'latency') saveSettings({ latency: b.dataset.v });
+    if (s.dataset.seg === 'character') saveSettings({ haptics_character: b.dataset.v });
     if (s.dataset.seg === 'audio') saveSettings({ speaker: b.dataset.v !== 'off', speaker_auto: b.dataset.v === 'auto' });
   });
   $('#autostart').onclick = async () => { const on = !S.autostart; $('#autostart').classList.toggle('on', on); S.autostart = await api.invoke('set_autostart', { on }); renderSettings(); };
@@ -314,6 +316,10 @@ function renderSettings() {
   if (document.activeElement !== $('#pcspeed')) { $('#pcspeed').value = s.pc_speed; $('#pcspeedv').textContent = (+s.pc_speed).toFixed(1) + '×'; }
   $$('[data-tog]').forEach(t => t.classList.toggle('on', !!s[t.dataset.tog]));
   setSeg('[data-seg="latency"]', s.latency);
+  setSeg('[data-seg="character"]', s.haptics_character === 'smooth' ? 'smooth' : 'authentic');
+  $('#charHint').textContent = s.haptics_character === 'smooth'
+    ? 'Filtered above ~1.3 kHz: softer, but rough textures (gravel, rain, engines) feel about 6 dB weaker than on a cable.'
+    : 'Like a wired DualSense: no extra filtering, so textures and sharp clicks keep their grit.';
   setSeg('[data-seg="audio"]', !s.speaker ? 'off' : s.speaker_auto ? 'auto' : 'always');
   $('#latHint').textContent = { low: 'Controller buffer 48: fastest; a few short clicks may drop when the radio is busy.', balanced: 'Controller buffer 56: about +6 ms, fewer dropped short clicks.' }[s.latency] || 'Controller buffer 64: about +15 ms, short clicks almost never drop.';
   $('#audHint').textContent = !s.speaker ? 'Only haptics are sent; the speaker and headphone jack stay silent.' : s.speaker_auto ? 'Speaker audio is sent only while there is some — less radio traffic, faster buttons, no mic dropouts.' : 'Speaker audio is always sent, even silence. Uses the most radio time.';
@@ -431,7 +437,7 @@ function demoApi() {
       { addr: null, connected: false, since_secs: null, usb_port: null, detach_secs: null, rate_in: 0, lat_in: null, lat_audio: null, stalls: 0, mic: false, audio: false, speaker: false, has_opus: true },
     ],
     paired: ['AA:BB:CC:00:11:22', 'AA:BB:CC:00:33:44'], mode: { name: 'DualSense', by: null },
-    settings: { haptics_gain: 1, speaker: true, minimize_to_tray: true, latency: 'reliable', quiet_haptics: false, speaker_auto: true, pc_control: true, pc_chord: 'PS + L2 + R2', pc_speed: 0.7, controller_mode: 'dualsense', battery_alerts: true, profiles: [{ exe: 'eldenring.exe', mode: 'xbox360' }, { exe: 'cemu.exe', mode: 'dualsense' }], dsu_server: false },
+    settings: { haptics_gain: 1, speaker: true, minimize_to_tray: true, latency: 'reliable', quiet_haptics: false, speaker_auto: true, pc_control: true, pc_chord: 'PS + L2 + R2', pc_speed: 0.7, controller_mode: 'dualsense', battery_alerts: true, profiles: [{ exe: 'eldenring.exe', mode: 'xbox360' }, { exe: 'cemu.exe', mode: 'dualsense' }], dsu_server: false, haptics_character: 'authentic' },
     events: [{ time: '02:43:15', kind: 'good', text: 'P1: controller AA:BB:CC:00:11:22 connected.' }, { time: '02:43:16', kind: 'good', text: 'P1: Windows sees the controller as a wired DualSense (USB port 1).' }, { time: '02:58:40', kind: 'info', text: 'P2: controller out of range or link lost — waiting for it to come back.' }],
     player_rgb: [[0, 0, 255], [255, 0, 0], [0, 255, 0], [255, 0, 255]],
   };

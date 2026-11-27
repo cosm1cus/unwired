@@ -344,7 +344,7 @@ impl Bridge {
             gain: std::sync::atomic::AtomicU32::new(gain.to_bits()),
             buf: std::sync::atomic::AtomicU8::new(buf_len),
             no_speaker: std::sync::atomic::AtomicBool::new(false),
-            resample: Mutex::new(HapticResample::Fir),
+            resample: Mutex::new(HapticResample::Point),
             haptic_lpf: Mutex::new(None),
             jitter: std::sync::atomic::AtomicUsize::new(2),
             on_ready: std::sync::atomic::AtomicBool::new(false),
@@ -899,9 +899,10 @@ impl Bridge {
     }
 
     fn process_block(&self, au: &mut Audio, v: &[i16]) {
-        // хаптика: канали 3–4, 48 кГц → 3 кГц кожен 16-й семпл, БЕЗ фільтра низьких частот.
-        // Дротовий DualSense сам працює на 3 кГц і теж не фільтрує (заміри DS5Dongle), тож
-        // короткі різкі імпульси (кліки в меню) мають дійти як є — усереднення їх гасить.
+        // хаптика: канали 3–4, 48 кГц → 3 кГц (кожен 16-й кадр). За замовчуванням (Authentic) —
+        // БЕЗ фільтра, як сам дротовий DualSense: він теж бере 3 кГц без фільтра (заміри DS5Dongle,
+        // A/B за акселерометром — різниця ~1.5 дБ), тож вище 1.5 кГц «складається» в «зернистість».
+        // Smooth — FIR до 1350 Гц: м'якше, але шорсткі текстури на ~6 дБ слабші (наш замір).
         let g = self.gain() * 127.0 / 32768.0;
         let mut h = vec![0u8; FRAME_BYTES];
         let mut raw_peak = 0i32;

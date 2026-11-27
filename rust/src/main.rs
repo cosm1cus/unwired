@@ -107,6 +107,8 @@ struct Args {
     dump_haptics: bool,
     no_speaker: bool,
     resample: bridge::HapticResample,
+    /// --haptics задано явно (тоді налаштування з вікна не перекривають)
+    resample_set: bool,
     haptic_lpf: Option<bool>,
     jitter: usize,
     single: bool,
@@ -146,7 +148,7 @@ const HELP: &str = "ds5-bridge — DualSense по Bluetooth як дротови�
   --no-selftest             без тестової вібрації при першому підключенні
   --seconds N               тривалість --bt-test (0 — до Ctrl+C)
   --log FILE                дублювати вивід у файл
-  --haptics fir|fir2|point|box  перетворення хаптики 48→3 кГц (за замовч. fir)
+  --haptics point|fir|fir2|box  перетворення хаптики 48→3 кГц (за замовч. point — як по кабелю)
   --jitter N                запас аудіо перед стартом, блоків по 10.67 мс (1..6, за замовч. 2)
   --single                  1 кадр на пакет (кожні 10.67 мс) замість 2 — менша затримка
   --haptic-lpf on|off       перемикач «фільтр хаптики» в геймпаді (експеримент)
@@ -169,7 +171,8 @@ fn parse_args() -> Result<Args> {
         seconds: 20,
         dump_haptics: false,
         no_speaker: false,
-        resample: bridge::HapticResample::Fir,
+        resample: bridge::HapticResample::Point,
+        resample_set: false,
         haptic_lpf: None,
         jitter: 2,
         single: false,
@@ -207,6 +210,7 @@ fn parse_args() -> Result<Args> {
             "--trace" => trace::start_global(&pcap::new_trace_path("bt")),
             "--no-speaker" => a.no_speaker = true,
             "--haptics" => {
+                a.resample_set = true;
                 a.resample = match val()?.as_str() {
                     "fir" => bridge::HapticResample::Fir,
                     "fir2" => bridge::HapticResample::FirSharp,
@@ -424,6 +428,9 @@ fn main() {
         pcmode::configure(st.pc_control, &st.pc_chord, st.pc_speed);
         if !args.gain_set {
             args.gain = st.haptics_gain;
+        }
+        if !args.resample_set {
+            args.resample = st.haptic_resample();
         }
         if !args.no_speaker {
             args.no_speaker = !st.speaker;

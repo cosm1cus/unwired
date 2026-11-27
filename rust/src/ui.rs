@@ -199,6 +199,7 @@ pub fn apply_settings(s: Settings) {
             b.no_speaker.store(!s.speaker, std::sync::atomic::Ordering::Relaxed);
             b.spk_auto.store(s.speaker_auto, std::sync::atomic::Ordering::Relaxed);
             b.quiet_floor.store(s.quiet_haptics, std::sync::atomic::Ordering::Relaxed);
+            *b.resample.lock() = s.haptic_resample();
             if s.latency != before.latency {
                 b.set_profile(s.controller_buffer(), 2);
             }
@@ -285,6 +286,8 @@ pub struct Settings {
     pub profiles: Vec<crate::procs::GameProfile>,
     /// DSU-сервер руху для емуляторів (UDP 26760)
     pub dsu_server: bool,
+    /// характер хаптики: "authentic" (як по кабелю, без фільтра) | "smooth" (FIR до 1350 Гц)
+    pub haptics_character: String,
 }
 
 impl Default for Settings {
@@ -303,6 +306,7 @@ impl Default for Settings {
             battery_alerts: true,
             profiles: Vec::new(),
             dsu_server: false,
+            haptics_character: "authentic".into(),
         }
     }
 }
@@ -311,6 +315,11 @@ impl Settings {
     fn path() -> std::path::PathBuf {
         crate::base_dir().join("data").join("settings.json")
     }
+    /// Перетворення хаптики 48→3 кГц за налаштуванням.
+    pub fn haptic_resample(&self) -> crate::bridge::HapticResample {
+        if self.haptics_character == "smooth" { crate::bridge::HapticResample::Fir } else { crate::bridge::HapticResample::Point }
+    }
+
     pub fn controller_buffer(&self) -> u8 {
         match self.latency.as_str() {
             "balanced" => 56,
