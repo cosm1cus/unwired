@@ -1,0 +1,548 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DS5 Bridge — prototype</title>
+<style>
+:root{
+  --bg0:#070a12; --bg1:#0b1020; --bg2:#10172b;
+  --card:rgba(255,255,255,.035); --card-hi:rgba(255,255,255,.06);
+  --line:rgba(255,255,255,.07); --line-hi:rgba(255,255,255,.14);
+  --text:#eef2ff; --muted:#9aa6c4; --faint:#5f6b8a;
+  --accent:#3b7bff; --accent-2:#6aa1ff; --accent-glow:rgba(59,123,255,.45);
+  --good:#38d39f; --warn:#ffb547; --bad:#ff5d6c;
+  --p1:#3b7bff; --p2:#ff4d5e; --p3:#2fd27a; --p4:#d65cff;
+  --r-lg:20px; --r-md:14px; --r-sm:10px;
+  --font:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  --font-d:"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{background:var(--bg0);color:var(--text);font:14px/1.45 var(--font);overflow:hidden;
+  -webkit-font-smoothing:antialiased;user-select:none}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+input{font:inherit;color:inherit}
+
+/* ---------- окно ---------- */
+.app{height:100vh;display:grid;grid-template-rows:44px 1fr;
+  background:
+    radial-gradient(1200px 700px at 70% -10%, rgba(59,123,255,.18), transparent 60%),
+    radial-gradient(900px 600px at 10% 110%, rgba(110,70,255,.10), transparent 60%),
+    linear-gradient(180deg,var(--bg1),var(--bg0));}
+.titlebar{display:flex;align-items:center;gap:14px;padding:0 0 0 16px;-webkit-app-region:drag}
+.brand{display:flex;align-items:center;gap:10px;font:600 14px var(--font-d);letter-spacing:.2px}
+.logo{width:22px;height:22px;border-radius:7px;background:linear-gradient(140deg,#5b93ff,#2a5cff);
+  display:grid;place-items:center;box-shadow:0 0 18px var(--accent-glow)}
+.logo::after{content:"";width:8px;height:8px;border-radius:50%;border:2px solid #fff}
+.status-pills{display:flex;gap:8px;margin-left:8px}
+.pill{display:flex;align-items:center;gap:7px;padding:4px 10px;border-radius:999px;font-size:12px;color:var(--muted);
+  background:var(--card);border:1px solid var(--line)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--good);box-shadow:0 0 8px var(--good)}
+.dot.warn{background:var(--warn);box-shadow:0 0 8px var(--warn)}
+.winctl{margin-left:auto;display:flex;height:100%;-webkit-app-region:no-drag}
+.winctl button{width:46px;height:100%;display:grid;place-items:center;color:var(--muted)}
+.winctl button:hover{background:rgba(255,255,255,.06);color:var(--text)}
+.winctl button.close:hover{background:#c42b1c;color:#fff}
+
+.body{display:grid;grid-template-columns:76px 300px 1fr;min-height:0}
+.body.wide{grid-template-columns:76px 1fr}
+.body.wide .side{display:none}
+.body.wide .main{padding-left:26px}
+
+/* ---------- навігація ---------- */
+.rail{display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 0 14px}
+.nav{width:52px;height:52px;border-radius:16px;display:grid;place-items:center;color:var(--faint);position:relative;transition:.15s}
+.nav:hover{color:var(--text);background:var(--card)}
+.nav.on{color:#fff;background:var(--card-hi)}
+.nav.on::before{content:"";position:absolute;left:-12px;top:14px;bottom:14px;width:3px;border-radius:3px;background:var(--accent);box-shadow:0 0 12px var(--accent)}
+.nav svg{width:24px;height:24px}
+.nav .tip{position:absolute;left:62px;white-space:nowrap;background:#1a2340;border:1px solid var(--line-hi);padding:5px 9px;border-radius:8px;
+  font-size:12px;color:var(--text);opacity:0;pointer-events:none;transform:translateX(-4px);transition:.12s;z-index:10}
+.nav:hover .tip{opacity:1;transform:none}
+.rail .spacer{flex:1}
+.ver{font-size:11px;color:var(--faint)}
+
+/* ---------- список геймпадів ---------- */
+.side{padding:14px 16px 16px 4px;display:flex;flex-direction:column;gap:10px;min-height:0}
+.side h3,.section-title{font:600 11px var(--font);letter-spacing:1.4px;color:var(--faint);text-transform:uppercase;padding:4px 6px}
+.pad{display:grid;grid-template-columns:44px 1fr auto;align-items:center;gap:12px;padding:12px;border-radius:var(--r-md);
+  background:var(--card);border:1px solid var(--line);transition:.15s;cursor:pointer;position:relative;overflow:hidden}
+.pad:hover{background:var(--card-hi)}
+.pad.on{border-color:color-mix(in srgb,var(--pc) 55%,transparent);background:color-mix(in srgb,var(--pc) 9%,var(--card))}
+.pad.on::after{content:"";position:absolute;inset:auto -40px -60px auto;width:140px;height:140px;border-radius:50%;
+  background:radial-gradient(circle,color-mix(in srgb,var(--pc) 35%,transparent),transparent 70%)}
+.avatar{width:44px;height:44px;border-radius:13px;display:grid;place-items:center;font:700 15px var(--font-d);
+  background:color-mix(in srgb,var(--pc) 18%,#0f1528);color:color-mix(in srgb,var(--pc) 85%,#fff);border:1px solid color-mix(in srgb,var(--pc) 35%,transparent)}
+.pad.off .avatar{filter:saturate(.2) brightness(.8)}
+.pad .name{font:600 14.5px var(--font-d)}
+.pad .sub{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px}
+.pad .sub .dot{width:6px;height:6px}
+.ring{--v:75;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-size:10px;color:var(--muted);
+  background:conic-gradient(var(--rc,var(--good)) calc(var(--v)*1%),rgba(255,255,255,.08) 0);position:relative}
+.ring::before{content:"";position:absolute;inset:3px;border-radius:50%;background:#0d1326}
+.ring span{position:relative}
+.pair-btn{margin-top:auto;display:flex;align-items:center;justify-content:center;gap:9px;padding:13px;border-radius:var(--r-md);
+  font:600 14px var(--font-d);background:linear-gradient(180deg,#4a86ff,#2f62f0);box-shadow:0 8px 24px -8px var(--accent-glow),inset 0 1px 0 rgba(255,255,255,.2)}
+.pair-btn:hover{filter:brightness(1.08)}
+.hint{font-size:12px;color:var(--faint);padding:0 6px}
+
+/* ---------- основна область ---------- */
+.main{min-height:0;overflow:auto;padding:12px 26px 26px 10px}
+.main::-webkit-scrollbar{width:10px}.main::-webkit-scrollbar-thumb{background:rgba(255,255,255,.08);border-radius:10px;border:3px solid transparent;background-clip:padding-box}
+.page{display:none;animation:fade .25s ease}
+.page.on{display:block}
+@keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.head{display:flex;align-items:flex-end;gap:16px;margin:6px 0 18px}
+.head h1{font:600 30px/1.1 var(--font-d);letter-spacing:-.3px}
+.head .meta{color:var(--muted);font-size:13px;margin-top:4px}
+.head .actions{margin-left:auto;display:flex;gap:8px}
+.btn{padding:9px 16px;border-radius:12px;background:var(--card-hi);border:1px solid var(--line);font-weight:500;transition:.12s}
+.btn:hover{background:rgba(255,255,255,.09);border-color:var(--line-hi)}
+.btn.primary{background:linear-gradient(180deg,#4a86ff,#2f62f0);border-color:transparent}
+.btn.danger:hover{background:rgba(255,93,108,.14);border-color:rgba(255,93,108,.4);color:#ffc2c8}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r-lg);padding:18px 20px;backdrop-filter:blur(8px)}
+
+/* hero */
+.hero{position:relative;border-radius:26px;overflow:hidden;border:1px solid var(--line);
+  background:radial-gradient(600px 300px at 50% 35%, color-mix(in srgb,var(--lb) 22%,transparent), transparent 70%),
+             linear-gradient(180deg,rgba(255,255,255,.04),rgba(255,255,255,.01));
+  padding:18px 22px 10px;transition:background .4s}
+.hero-top{display:flex;gap:8px;flex-wrap:wrap}
+.chip{display:inline-flex;align-items:center;gap:7px;padding:5px 11px;border-radius:999px;font-size:12px;background:rgba(0,0,0,.25);border:1px solid var(--line);color:var(--muted)}
+.chip b{color:var(--text);font-weight:600}
+.pad-svg{display:block;margin:6px auto 0;width:min(100%,700px);height:auto;filter:drop-shadow(0 30px 40px rgba(0,0,0,.55))}
+.trig-hud{position:absolute;top:58px;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:11px;color:var(--muted)}
+.trig-hud.l{left:30px}.trig-hud.r{right:30px}
+.tbar{width:10px;height:120px;border-radius:6px;background:rgba(255,255,255,.07);position:relative;overflow:hidden}
+.tbar i{position:absolute;left:0;right:0;bottom:0;background:linear-gradient(0deg,var(--accent),var(--accent-2));box-shadow:0 0 12px var(--accent-glow)}
+.tval{font:600 12px var(--font-d);color:var(--text)}
+
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:14px}
+.stat .label{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:8px}
+.stat .value{font:600 24px var(--font-d);margin-top:8px;display:flex;align-items:baseline;gap:8px}
+.stat .value small{font:500 12px var(--font);color:var(--muted)}
+.bars{display:flex;align-items:flex-end;gap:3px;height:18px}
+.bars i{width:4px;border-radius:2px;background:var(--good)}
+.bars i.dim{background:rgba(255,255,255,.12)}
+
+.seg{display:inline-flex;padding:3px;border-radius:12px;background:rgba(0,0,0,.3);border:1px solid var(--line);gap:2px}
+.seg button{padding:7px 14px;border-radius:9px;color:var(--muted);font-weight:500;font-size:13px;transition:.12s}
+.seg button:hover{color:var(--text)}
+.seg button.on{background:var(--card-hi);color:#fff;box-shadow:0 1px 0 rgba(255,255,255,.08) inset,0 2px 8px rgba(0,0,0,.3)}
+.seg.accent button.on{background:linear-gradient(180deg,#4a86ff,#2f62f0)}
+
+.tabs{display:flex;gap:4px;margin:22px 0 14px;border-bottom:1px solid var(--line)}
+.tab{padding:10px 14px;color:var(--muted);font-weight:500;position:relative}
+.tab.on{color:#fff}
+.tab.on::after{content:"";position:absolute;left:10px;right:10px;bottom:-1px;height:2px;border-radius:2px;background:var(--accent);box-shadow:0 0 10px var(--accent)}
+.tabpage{display:none}.tabpage.on{display:block;animation:fade .2s ease}
+
+.tests{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.test h4{font:600 15px var(--font-d);margin-bottom:4px}
+.test p{font-size:12.5px;color:var(--muted);margin-bottom:14px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.sw{width:28px;height:28px;border-radius:50%;border:2px solid transparent;cursor:pointer;transition:.12s;box-shadow:0 0 0 1px rgba(255,255,255,.15) inset}
+.sw.on{border-color:#fff;box-shadow:0 0 14px var(--c)}
+.motion{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.axis{background:rgba(0,0,0,.25);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.axis .k{font-size:11px;color:var(--faint);letter-spacing:.8px}
+.axis .v{font:600 16px var(--font-d);margin:2px 0 8px;font-variant-numeric:tabular-nums}
+.axis .meter{height:4px;border-radius:2px;background:rgba(255,255,255,.07);position:relative}
+.axis .meter i{position:absolute;top:0;bottom:0;left:50%;background:var(--accent-2);border-radius:2px}
+
+.kv{display:grid;grid-template-columns:1fr auto;gap:10px 18px;font-size:13.5px}
+.kv span:nth-child(odd){color:var(--muted)}
+.kv span:nth-child(even){font-variant-numeric:tabular-nums;text-align:right}
+
+/* settings */
+.settings{display:grid;grid-template-columns:220px 1fr;gap:24px}
+.subnav{position:sticky;top:0;display:flex;flex-direction:column;gap:2px;align-self:start}
+.subnav button{text-align:left;padding:9px 12px;border-radius:10px;color:var(--muted);display:flex;align-items:center;gap:10px}
+.subnav button:hover{background:var(--card);color:var(--text)}
+.subnav button.on{background:var(--card-hi);color:#fff}
+.group{margin-bottom:22px}
+.group > .section-title{margin-bottom:8px}
+.set{display:flex;align-items:center;gap:18px;padding:16px 20px;background:var(--card);border:1px solid var(--line);border-top-width:0}
+.set:first-of-type{border-top-width:1px;border-radius:var(--r-md) var(--r-md) 0 0}
+.set:last-child{border-radius:0 0 var(--r-md) var(--r-md)}
+.set:only-of-type{border-radius:var(--r-md)}
+.set .ic{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;background:rgba(59,123,255,.12);color:var(--accent-2);flex:none}
+.set .txt{flex:1;min-width:0}
+.set .t{font-weight:600}
+.set .d{font-size:12.5px;color:var(--muted);margin-top:2px}
+.toggle{width:44px;height:24px;border-radius:999px;background:rgba(255,255,255,.12);position:relative;transition:.18s;flex:none}
+.toggle::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#cfd6ea;transition:.18s}
+.toggle.on{background:var(--accent);box-shadow:0 0 12px var(--accent-glow)}
+.toggle.on::after{left:23px;background:#fff}
+.slider{display:flex;align-items:center;gap:12px;width:280px}
+.slider input{flex:1;accent-color:var(--accent)}
+.slider b{width:44px;text-align:right;font-variant-numeric:tabular-nums}
+.keys{display:flex;gap:6px;align-items:center}
+.key{padding:4px 9px;border-radius:7px;background:#1a2240;border:1px solid var(--line-hi);border-bottom-width:3px;font:600 12px var(--font-d)}
+
+/* profiles */
+.banner{display:flex;align-items:center;gap:14px;padding:16px 20px;border-radius:var(--r-lg);margin-bottom:16px;
+  background:linear-gradient(90deg,rgba(59,123,255,.18),rgba(59,123,255,.04));border:1px solid rgba(59,123,255,.35)}
+.banner .ic{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:rgba(59,123,255,.25)}
+.plist{display:flex;flex-direction:column;gap:8px}
+.prof{display:grid;grid-template-columns:44px 1fr auto auto;align-items:center;gap:16px;padding:12px 16px;border-radius:var(--r-md);background:var(--card);border:1px solid var(--line)}
+.prof .gi{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;font:700 16px var(--font-d);background:linear-gradient(140deg,#24304f,#141b31);border:1px solid var(--line-hi)}
+.prof.live{border-color:rgba(56,211,159,.45)}
+.prof .exe{font-size:12px;color:var(--muted);font-family:Consolas,monospace}
+.live-tag{font-size:11px;color:var(--good);display:flex;align-items:center;gap:6px}
+.add{display:flex;gap:8px;margin-top:12px}
+.field{flex:1;display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:12px;background:rgba(0,0,0,.25);border:1px solid var(--line)}
+.field input{flex:1;background:none;border:0;outline:none}
+.field:focus-within{border-color:var(--accent)}
+
+/* activity */
+.log{display:flex;flex-direction:column}
+.ev{display:grid;grid-template-columns:70px 18px 1fr;gap:12px;padding:11px 4px;border-bottom:1px solid var(--line);font-size:13.5px}
+.ev time{color:var(--faint);font-variant-numeric:tabular-nums}
+.ev .k{width:8px;height:8px;border-radius:50%;margin-top:6px;background:var(--muted)}
+.ev .k.good{background:var(--good)}.ev .k.warn{background:var(--warn)}
+
+/* modal + toast */
+.scrim{position:fixed;inset:0;background:rgba(3,5,12,.6);backdrop-filter:blur(6px);display:none;place-items:center;z-index:50}
+.scrim.on{display:grid;animation:fade .2s}
+.modal{width:440px;padding:28px;border-radius:24px;background:linear-gradient(180deg,#141c34,#0e1428);border:1px solid var(--line-hi);text-align:center;box-shadow:0 40px 80px rgba(0,0,0,.6)}
+.modal h2{font:600 22px var(--font-d);margin:18px 0 6px}
+.modal p{color:var(--muted);font-size:13.5px}
+.pulse{width:120px;height:120px;margin:0 auto;border-radius:50%;display:grid;place-items:center;position:relative}
+.pulse::before,.pulse::after{content:"";position:absolute;inset:0;border-radius:50%;border:2px solid var(--accent);animation:ping 1.6s infinite}
+.pulse::after{animation-delay:.8s}
+@keyframes ping{from{transform:scale(.6);opacity:.9}to{transform:scale(1.25);opacity:0}}
+.steps{display:flex;justify-content:center;gap:10px;margin:18px 0 6px}
+.steps .key{font-size:13px}
+.toast{position:fixed;right:22px;bottom:22px;display:flex;gap:12px;align-items:center;padding:12px 16px;border-radius:14px;background:#141c34;border:1px solid var(--line-hi);
+  box-shadow:0 20px 40px rgba(0,0,0,.5);transform:translateY(120%);opacity:0;transition:.3s;z-index:60;max-width:380px}
+.toast.on{transform:none;opacity:1}
+
+/* SVG геймпада */
+.body-fill{fill:url(#bodyGrad);stroke:rgba(255,255,255,.10);stroke-width:1.2}
+.inner{fill:#141b2f;stroke:rgba(255,255,255,.06)}
+.btn-c{fill:#1b2440;stroke:rgba(255,255,255,.1);transition:fill .08s}
+.btn-c.on{fill:var(--accent)}
+.sym{fill:none;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.stick-base{fill:#0c1122;stroke:rgba(255,255,255,.08)}
+.stick-cap{fill:url(#capGrad);stroke:rgba(255,255,255,.15);transition:transform .04s linear}
+.stick-cap.on{stroke:var(--accent-2);stroke-width:2.5}
+.lb{filter:url(#glow);transition:stroke .4s}
+.touch{fill:#18203a;stroke:rgba(255,255,255,.07)}
+.finger{fill:var(--accent-2);filter:url(#glow);transition:opacity .1s}
+.shoulder{fill:#1a2340;stroke:rgba(255,255,255,.08);transition:fill .08s}
+.shoulder.on{fill:var(--accent)}
+.lbl{fill:var(--faint);font:600 10px var(--font);letter-spacing:.5px}
+</style>
+</head>
+<body>
+<div class="app" id="app" style="--lb:#3b7bff">
+  <div class="titlebar">
+    <div class="brand"><div class="logo"></div>DS5 Bridge</div>
+    <div class="status-pills">
+      <div class="pill"><span class="dot"></span>Bluetooth dongle</div>
+      <div class="pill"><span class="dot"></span>Virtual USB</div>
+    </div>
+    <div class="winctl">
+      <button title="Minimize"><svg width="10" height="10"><path d="M0 5h10" stroke="currentColor"/></svg></button>
+      <button title="Maximize"><svg width="10" height="10"><rect x=".5" y=".5" width="9" height="9" fill="none" stroke="currentColor"/></svg></button>
+      <button class="close" title="Close"><svg width="10" height="10"><path d="M0 0l10 10M10 0L0 10" stroke="currentColor"/></svg></button>
+    </div>
+  </div>
+
+  <div class="body">
+    <nav class="rail">
+      <button class="nav on" data-page="controllers"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M7 8h10a5 5 0 0 1 4.8 6.4l-1 3.2a2.5 2.5 0 0 1-4.3.9L15 17H9l-1.5 1.5a2.5 2.5 0 0 1-4.3-.9l-1-3.2A5 5 0 0 1 7 8Z"/><path d="M8 11v3M6.5 12.5h3"/><circle cx="16" cy="11.5" r=".6" fill="currentColor"/><circle cx="17.5" cy="13.5" r=".6" fill="currentColor"/></svg><span class="tip">Controllers</span></button>
+      <button class="nav" data-page="profiles"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="14" rx="3"/><path d="M8 21h8M10 9l4 2.5L10 14z"/></svg><span class="tip">Game profiles</span></button>
+      <button class="nav" data-page="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg><span class="tip">Settings</span></button>
+      <button class="nav" data-page="activity"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span class="tip">Activity</span></button>
+      <div class="spacer"></div>
+      <span class="ver">v0.2</span>
+    </nav>
+
+    <aside class="side">
+      <h3>Controllers</h3>
+      <div class="pad on" style="--pc:var(--p1)" data-slot="0">
+        <div class="avatar">P1</div>
+        <div><div class="name">Player 1</div><div class="sub"><span class="dot"></span>Connected · DualSense</div></div>
+        <div class="ring" style="--v:75"><span>75</span></div>
+      </div>
+      <div class="pad off" style="--pc:var(--p2)" data-slot="1">
+        <div class="avatar">P2</div>
+        <div><div class="name">Player 2</div><div class="sub"><span class="dot warn"></span>Reconnecting… 1:42</div></div>
+        <div class="ring" style="--v:30;--rc:var(--warn)"><span>30</span></div>
+      </div>
+      <div class="pad off" style="--pc:var(--p3)" data-slot="2">
+        <div class="avatar">P3</div>
+        <div><div class="name">Player 3</div><div class="sub">Empty slot</div></div>
+        <div></div>
+      </div>
+      <div class="pad off" style="--pc:var(--p4)" data-slot="3">
+        <div class="avatar">P4</div>
+        <div><div class="name">Player 4</div><div class="sub">Empty slot</div></div>
+        <div></div>
+      </div>
+      <p class="hint">Press the PS button on a paired controller to connect it.</p>
+      <button class="pair-btn" id="pairBtn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>Pair a controller</button>
+    </aside>
+
+    <main class="main">
+      <!-- ============ CONTROLLERS ============ -->
+      <section class="page on" id="page-controllers">
+        <div class="head">
+          <div><h1>Player 1</h1><div class="meta">DualSense · AA:BB:CC:00:11:22 · connected 20 min</div></div>
+          <div class="actions"><button class="btn danger">Disconnect</button></div>
+        </div>
+
+        <div class="hero">
+          <div class="hero-top">
+            <span class="chip">Windows sees <b>Wired DualSense</b></span>
+            <span class="chip">USB port <b>1</b></span>
+            <span class="chip">Haptics <b>live</b></span>
+          </div>
+          <div class="trig-hud l"><span>L2</span><div class="tbar"><i id="l2bar" style="height:0"></i></div><span class="tval" id="l2val">0</span></div>
+          <div class="trig-hud r"><span>R2</span><div class="tbar"><i id="r2bar" style="height:0"></i></div><span class="tval" id="r2val">0</span></div>
+          <svg class="pad-svg" viewBox="0 0 640 400" aria-label="Live controller view">
+            <defs>
+              <linearGradient id="bodyGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f4f6fb"/><stop offset=".55" stop-color="#d9deea"/><stop offset="1" stop-color="#b9c0d1"/></linearGradient>
+              <radialGradient id="capGrad" cx=".4" cy=".35"><stop offset="0" stop-color="#2a3352"/><stop offset="1" stop-color="#0e1325"/></radialGradient>
+              <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+            </defs>
+            <!-- плечові кнопки -->
+            <rect class="shoulder" id="b-l1" x="120" y="44" width="110" height="22" rx="11"/>
+            <rect class="shoulder" id="b-r1" x="410" y="44" width="110" height="22" rx="11"/>
+            <!-- корпус -->
+            <path class="body-fill" d="M150,70 C200,50 440,50 490,70 C540,88 575,130 590,190 C610,265 625,330 600,365 C580,392 540,388 515,360 C490,332 470,300 430,292 L210,292 C170,300 150,332 125,360 C100,388 60,392 40,365 C15,330 30,265 50,190 C65,130 100,88 150,70 Z"/>
+            <path class="inner" d="M205,68 L435,68 C450,68 455,78 452,96 L440,190 C436,215 420,228 395,228 L245,228 C220,228 204,215 200,190 L188,96 C185,78 190,68 205,68 Z" opacity=".9"/>
+            <!-- тачпад і лайтбар -->
+            <rect class="touch" x="232" y="74" width="176" height="104" rx="16"/>
+            <path class="lb" d="M224,84 C218,110 218,142 224,168" fill="none" stroke="var(--lb)" stroke-width="6" stroke-linecap="round"/>
+            <path class="lb" d="M416,84 C422,110 422,142 416,168" fill="none" stroke="var(--lb)" stroke-width="6" stroke-linecap="round"/>
+            <circle class="finger" id="finger" cx="300" cy="120" r="9" opacity="0"/>
+            <!-- create / options -->
+            <rect class="btn-c" id="b-create" x="200" y="86" width="9" height="22" rx="4.5"/>
+            <rect class="btn-c" id="b-options" x="431" y="86" width="9" height="22" rx="4.5"/>
+            <!-- хрестовина -->
+            <g transform="translate(140,160)">
+              <circle r="46" fill="#cfd5e3"/>
+              <path class="btn-c" id="d-up" d="M-11,-38 h22 v24 l-11,11 l-11,-11 z"/>
+              <path class="btn-c" id="d-down" d="M-11,38 h22 v-24 l-11,-11 l-11,11 z"/>
+              <path class="btn-c" id="d-left" d="M-38,-11 v22 h24 l11,-11 l-11,-11 z"/>
+              <path class="btn-c" id="d-right" d="M38,-11 v22 h-24 l-11,-11 l11,-11 z"/>
+            </g>
+            <!-- кнопки дій -->
+            <g transform="translate(500,160)">
+              <circle r="52" fill="#cfd5e3"/>
+              <circle class="btn-c" id="b-tri" cx="0" cy="-30" r="15"/><path class="sym" d="M0,-38 L7,-25 L-7,-25 Z" stroke="#43d6b5"/>
+              <circle class="btn-c" id="b-cir" cx="30" cy="0" r="15"/><circle class="sym" cx="30" cy="0" r="7" stroke="#ff6b7a"/>
+              <circle class="btn-c" id="b-crs" cx="0" cy="30" r="15"/><path class="sym" d="M-6,24 L6,36 M6,24 L-6,36" stroke="#7aa6ff"/>
+              <circle class="btn-c" id="b-sqr" cx="-30" cy="0" r="15"/><rect class="sym" x="-36" y="-6" width="12" height="12" stroke="#f08bdc"/>
+            </g>
+            <!-- стіки -->
+            <circle class="stick-base" cx="240" cy="246" r="40"/>
+            <circle class="stick-base" cx="400" cy="246" r="40"/>
+            <circle class="stick-cap" id="ls" cx="240" cy="246" r="28"/>
+            <circle class="stick-cap" id="rs" cx="400" cy="246" r="28"/>
+            <!-- PS і mute -->
+            <circle class="btn-c" id="b-ps" cx="320" cy="250" r="12"/>
+            <rect class="btn-c" id="b-mute" x="309" y="272" width="22" height="7" rx="3.5"/>
+            <text class="lbl" x="175" y="40">L1</text><text class="lbl" x="455" y="40">R1</text>
+          </svg>
+        </div>
+
+        <div class="grid3">
+          <div class="card stat">
+            <div class="label">Battery</div>
+            <div class="value">75% <small>about 4 h left</small></div>
+          </div>
+          <div class="card stat">
+            <div class="label">Connection <span class="bars"><i style="height:6px"></i><i style="height:10px"></i><i style="height:14px"></i><i style="height:18px"></i></span></div>
+            <div class="value" id="rate">250 Hz <small>0.1 ms in bridge</small></div>
+          </div>
+          <div class="card stat">
+            <div class="label">Windows sees it as</div>
+            <div style="margin-top:10px"><div class="seg accent" id="modeSeg"><button class="on">DualSense</button><button>Xbox 360</button></div></div>
+          </div>
+        </div>
+
+        <div class="tabs" id="ctabs">
+          <button class="tab on" data-tab="test">Test</button>
+          <button class="tab" data-tab="motion">Motion</button>
+          <button class="tab" data-tab="link">Link details</button>
+        </div>
+
+        <div class="tabpage on" id="tab-test">
+          <div class="tests">
+            <div class="card test"><h4>Haptics</h4><p>Feel the HD rumble motors on each side.</p>
+              <div class="row"><button class="btn" data-toast="Haptics: three taps on the left">Left</button><button class="btn" data-toast="Haptics: three taps on the right">Right</button><button class="btn" data-toast="Haptics: 40 Hz → 1 kHz sweep">Sweep</button></div></div>
+            <div class="card test"><h4>Speaker</h4><p>A short chime through the controller speaker or headphones.</p>
+              <div class="row"><button class="btn" data-toast="Playing a chime on the controller">Play chime</button></div></div>
+            <div class="card test"><h4>Adaptive triggers</h4><p>Press L2 / R2 to feel it. A running game overrides this.</p>
+              <div class="seg" id="trigSeg"><button class="on">Off</button><button>Resistance</button><button>Click</button><button>Vibrate</button></div></div>
+            <div class="card test"><h4>Light bar</h4><p>Pick a colour. Games may set their own.</p>
+              <div class="row" id="swatches"></div></div>
+          </div>
+        </div>
+        <div class="tabpage" id="tab-motion">
+          <div class="card"><div class="section-title" style="padding:0 0 10px">Gyroscope, °/s</div>
+            <div class="motion" id="gyro"></div>
+            <div class="section-title" style="padding:18px 0 10px">Accelerometer, g</div>
+            <div class="motion" id="accel"></div></div>
+        </div>
+        <div class="tabpage" id="tab-link">
+          <div class="card"><div class="kv">
+            <span>Input rate</span><span>250 Hz</span>
+            <span>Input delay in bridge</span><span>0.1 ms</span>
+            <span>Haptics / audio delay</span><span>16.8 ms</span>
+            <span>Controller buffer</span><span>64 (Reliable)</span>
+            <span>Link hiccups</span><span>0</span>
+            <span>Connected for</span><span>20 min 39 s</span>
+          </div></div>
+        </div>
+      </section>
+
+      <!-- ============ PROFILES ============ -->
+      <section class="page" id="page-profiles">
+        <div class="head"><div><h1>Game profiles</h1><div class="meta">Switch how Windows sees your controllers while a game is running.</div></div></div>
+        <div class="banner"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#9cc0ff" stroke-width="2"><path d="M5 12l4 4 10-10"/></svg></div>
+          <div><b>Elden Ring is running</b><div style="color:var(--muted);font-size:13px">Controllers are shown to Windows as an Xbox 360 controller until it closes.</div></div></div>
+        <div class="card" style="margin-bottom:16px;display:flex;align-items:center;gap:16px">
+          <div style="flex:1"><b>Default mode</b><div style="color:var(--muted);font-size:12.5px">Used when no listed game is running. DualSense keeps triggers, HD haptics, speaker and mic.</div></div>
+          <div class="seg accent"><button class="on">DualSense</button><button>Xbox 360</button></div>
+        </div>
+        <div class="section-title" style="margin-bottom:8px">Your games</div>
+        <div class="plist">
+          <div class="prof live"><div class="gi">ER</div><div><b>Elden Ring</b><div class="exe">eldenring.exe</div></div><span class="live-tag"><span class="dot"></span>Running</span><div class="seg"><button>DualSense</button><button class="on">Xbox 360</button></div></div>
+          <div class="prof"><div class="gi">HD</div><div><b>Hollow Knight</b><div class="exe">hollow_knight.exe</div></div><span></span><div class="seg"><button>DualSense</button><button class="on">Xbox 360</button></div></div>
+          <div class="prof"><div class="gi">CE</div><div><b>Cemu</b><div class="exe">cemu.exe</div></div><span></span><div class="seg"><button class="on">DualSense</button><button>Xbox 360</button></div></div>
+        </div>
+        <div class="add"><div class="field"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--faint)" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input placeholder="Add a game — type its .exe or pick a running app"></div><button class="btn primary">Add</button></div>
+      </section>
+
+      <!-- ============ SETTINGS ============ -->
+      <section class="page" id="page-settings">
+        <div class="head"><div><h1>Settings</h1><div class="meta">Changes apply instantly.</div></div></div>
+        <div class="settings">
+          <div class="subnav">
+            <button class="on">Haptics &amp; audio</button><button>PC control</button><button>Emulators</button><button>Notifications</button><button>System</button><button>Paired controllers</button>
+          </div>
+          <div>
+            <div class="group"><div class="section-title">Haptics &amp; audio</div>
+              <div class="set"><div class="ic">≋</div><div class="txt"><div class="t">Haptics strength</div><div class="d">100% feels the same as with a USB cable.</div></div>
+                <div class="slider"><input type="range" min="25" max="200" value="100" id="gain"><b id="gainv">100%</b></div></div>
+              <div class="set"><div class="ic">⏱</div><div class="txt"><div class="t">Latency</div><div class="d">Reliable adds ~15 ms but short clicks almost never drop.</div></div>
+                <div class="seg"><button>Low</button><button>Balanced</button><button class="on">Reliable</button></div></div>
+              <div class="set"><div class="ic">◌</div><div class="txt"><div class="t">Quiet haptics</div><div class="d">Keep very faint effects instead of rounding them to silence.</div></div><button class="toggle"></button></div>
+              <div class="set"><div class="ic">♪</div><div class="txt"><div class="t">Controller audio</div><div class="d">Auto sends speaker audio only while there is some — fewer mic dropouts.</div></div>
+                <div class="seg"><button class="on">Auto</button><button>Always on</button><button>Off</button></div></div>
+            </div>
+            <div class="group"><div class="section-title">PC control</div>
+              <div class="set"><div class="ic">🖱</div><div class="txt"><div class="t">Control the PC with the controller</div><div class="d">Sticks and touchpad move the mouse; the game sees an idle controller.</div></div><button class="toggle on"></button></div>
+              <div class="set"><div class="ic">⌨</div><div class="txt"><div class="t">Toggle with</div><div class="d">Hold the buttons together.</div></div>
+                <div class="keys"><span class="key">PS</span>+<span class="key">L2</span>+<span class="key">R2</span></div><button class="btn">Change</button></div>
+            </div>
+            <div class="group"><div class="section-title">Emulators</div>
+              <div class="set"><div class="ic">⟲</div><div class="txt"><div class="t">Motion server (DSU)</div><div class="d">Gyro for Cemu, Dolphin, Ryujinx and others set to DSU, or in Xbox 360 mode. Off — no extra work.</div></div><button class="toggle"></button></div>
+            </div>
+            <div class="group"><div class="section-title">Notifications</div>
+              <div class="set"><div class="ic">🔋</div><div class="txt"><div class="t">Low battery warning</div><div class="d">At 20% and 10%: a Windows notification and short clicks in the controller.</div></div><button class="toggle on"></button></div>
+            </div>
+            <div class="group"><div class="section-title">System</div>
+              <div class="set"><div class="ic">⤓</div><div class="txt"><div class="t">Start with Windows</div><div class="d">Starts minimized to the tray.</div></div><button class="toggle on"></button></div>
+              <div class="set"><div class="ic">▭</div><div class="txt"><div class="t">Minimize to tray</div><div class="d">Closing the window still quits.</div></div><button class="toggle on"></button></div>
+              <div class="set"><div class="ic">🛡</div><div class="txt"><div class="t">Administrator rights</div><div class="d">PC control works in every window, including admin apps.</div></div><span class="chip" style="color:var(--good)">● Active</span></div>
+              <div class="set"><div class="ic">📁</div><div class="txt"><div class="t">Logs and data</div><div class="d">For troubleshooting.</div></div><button class="btn">Open logs</button><button class="btn">Open data</button></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ ACTIVITY ============ -->
+      <section class="page" id="page-activity">
+        <div class="head"><div><h1>Activity</h1><div class="meta">What the bridge did recently.</div></div><div class="actions"><button class="btn">Open full log</button></div></div>
+        <div class="card log" id="log"></div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<div class="scrim" id="scrim">
+  <div class="modal">
+    <div class="pulse"><svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="#9cc0ff" stroke-width="1.4"><path d="M7 8h10a5 5 0 0 1 4.8 6.4l-1 3.2a2.5 2.5 0 0 1-4.3.9L15 17H9l-1.5 1.5a2.5 2.5 0 0 1-4.3-.9l-1-3.2A5 5 0 0 1 7 8Z"/></svg></div>
+    <h2>Pair a new controller</h2>
+    <p>On the controller, hold these until the light bar flashes quickly:</p>
+    <div class="steps"><span class="key">Create</span>+<span class="key">PS</span></div>
+    <p style="margin-top:14px;color:var(--faint)">Searching… <span id="countdown">40</span> s</p>
+    <div style="margin-top:20px"><button class="btn" id="cancelPair">Cancel</button></div>
+  </div>
+</div>
+<div class="toast" id="toast"><span class="dot"></span><span id="toastText"></span></div>
+
+<script>
+// навігація
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+$$('.nav').forEach(b => b.onclick = () => {
+  $$('.nav').forEach(x => x.classList.toggle('on', x === b));
+  $$('.page').forEach(p => p.classList.toggle('on', p.id === 'page-' + b.dataset.page));
+  $('.body').classList.toggle('wide', b.dataset.page !== 'controllers');
+});
+$$('.pad').forEach(p => p.onclick = () => $$('.pad').forEach(x => x.classList.toggle('on', x === p)));
+$$('#ctabs .tab').forEach(t => t.onclick = () => {
+  $$('#ctabs .tab').forEach(x => x.classList.toggle('on', x === t));
+  $$('.tabpage').forEach(p => p.classList.toggle('on', p.id === 'tab-' + t.dataset.tab));
+});
+$$('.seg').forEach(s => s.querySelectorAll('button').forEach(b => b.onclick = () => s.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b))));
+$$('.toggle').forEach(t => t.onclick = () => t.classList.toggle('on'));
+$$('.subnav button').forEach(b => b.onclick = () => $$('.subnav button').forEach(x => x.classList.toggle('on', x === b)));
+$('#gain').oninput = e => $('#gainv').textContent = e.target.value + '%';
+
+// тости
+let tt; function toast(t){ $('#toastText').textContent = t; $('#toast').classList.add('on'); clearTimeout(tt); tt = setTimeout(() => $('#toast').classList.remove('on'), 2600); }
+$$('[data-toast]').forEach(b => b.onclick = () => toast(b.dataset.toast));
+
+// лайтбар
+const colors = ['#3b7bff','#ffffff','#ff6a2b','#ffd23b','#2fd27a','#19d0ff','#ff3d8b','#9b5cff'];
+colors.forEach((c, i) => { const s = document.createElement('div'); s.className = 'sw' + (i ? '' : ' on'); s.style.background = c; s.style.setProperty('--c', c);
+  s.onclick = () => { $$('.sw').forEach(x => x.classList.remove('on')); s.classList.add('on'); $('#app').style.setProperty('--lb', c); }; $('#swatches').appendChild(s); });
+
+// сполучення
+let cd; $('#pairBtn').onclick = () => { $('#scrim').classList.add('on'); let n = 40; $('#countdown').textContent = n;
+  cd = setInterval(() => { n--; $('#countdown').textContent = n; if (n <= 34) { clearInterval(cd); $('#scrim').classList.remove('on'); toast('Paired AA:BB:CC:00:11:22 — it is now Player 2'); } }, 1000); };
+$('#cancelPair').onclick = () => { clearInterval(cd); $('#scrim').classList.remove('on'); };
+
+// журнал
+const events = [['02:43:15','good','P1: controller AA:BB:CC:00:11:22 connected.'],['02:43:16','good','P1: Windows sees the controller as a wired DualSense (USB port 1).'],
+  ['02:51:02','','eldenring.exe started — switching controllers to Xbox 360.'],['02:58:40','warn','P2: controller out of range — waiting for it to come back.'],
+  ['03:01:12','warn','P1: controller battery low — 15%. Plug it in soon.'],['03:05:55','','eldenring.exe closed — back to DualSense.']];
+events.reverse().forEach(([t,k,x]) => $('#log').insertAdjacentHTML('beforeend', `<div class="ev"><time>${t}</time><span class="k ${k}"></span><span>${x}</span></div>`));
+
+// рух
+const mk = (id, names) => names.forEach(n => $(id).insertAdjacentHTML('beforeend', `<div class="axis"><div class="k">${n}</div><div class="v" data-v>0.0</div><div class="meter"><i data-m></i></div></div>`));
+mk('#gyro', ['PITCH','YAW','ROLL']); mk('#accel', ['X','Y','Z']);
+function setAxis(el, v, range){ el.querySelector('[data-v]').textContent = v.toFixed(2); const m = el.querySelector('[data-m]'); const f = Math.max(-1, Math.min(1, v / range)) * 50;
+  m.style.left = (f < 0 ? 50 + f : 50) + '%'; m.style.width = Math.abs(f) + '%'; }
+
+// «живий» геймпад (у справжньому додатку — події від моста)
+const press = id => { const e = document.getElementById(id); if (e) { e.classList.add('on'); setTimeout(() => e.classList.remove('on'), 180); } };
+const ids = ['b-crs','b-cir','b-sqr','b-tri','d-up','d-down','d-left','d-right','b-l1','b-r1','b-ps','b-options','b-create'];
+let t = 0;
+function frame(){
+  t += 0.016;
+  const lx = Math.cos(t * 1.3) * 10, ly = Math.sin(t * 1.7) * 10, rx = Math.sin(t * 0.9) * 12, ry = Math.cos(t * 1.1) * 6;
+  $('#ls').setAttribute('transform', `translate(${lx} ${ly})`); $('#rs').setAttribute('transform', `translate(${rx} ${ry})`);
+  const l2 = Math.max(0, Math.sin(t * 0.8)) * 255, r2 = Math.max(0, Math.sin(t * 0.8 + 2)) * 255;
+  $('#l2bar').style.height = (l2 / 2.55) + '%'; $('#r2bar').style.height = (r2 / 2.55) + '%';
+  $('#l2val').textContent = l2 | 0; $('#r2val').textContent = r2 | 0;
+  const f = $('#finger'); const touching = Math.sin(t * 0.6) > 0.3; f.setAttribute('opacity', touching ? 1 : 0);
+  f.setAttribute('cx', 320 + Math.cos(t * 2) * 60); f.setAttribute('cy', 126 + Math.sin(t * 3) * 30);
+  const g = $$('#gyro .axis'), a = $$('#accel .axis');
+  setAxis(g[0], Math.sin(t * 2) * 40, 200); setAxis(g[1], Math.cos(t * 1.4) * 25, 200); setAxis(g[2], Math.sin(t * 0.7) * 60, 200);
+  setAxis(a[0], Math.sin(t) * 0.1, 2); setAxis(a[1], -0.99 + Math.sin(t * 2) * 0.03, 2); setAxis(a[2], -0.15, 2);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+setInterval(() => press(ids[Math.random() * ids.length | 0]), 650);
+</script>
+</body>
+</html>
