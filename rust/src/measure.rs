@@ -1014,6 +1014,30 @@ const AB_ADAPTIVE: [(&str, &str); 4] = [
     ("Reliable +динамік", "buffer=64 jitter=2 send=lock single=0 spk=always"),
 ];
 
+/// Навантаження (--haptics-ab stress): «mic=1» — тест відкриває мікрофон геймпада (вхідний
+/// радіотрафік, як у голосовому чаті); у профіль моста цей ключ не йде.
+const AB_STRESS: [(&str, &str); 9] = [
+    ("Auto", "buffer=64 jitter=2 send=lock single=0 spk=auto adaptive=1"),
+    ("Auto +дин", "buffer=64 jitter=2 send=lock single=0 spk=always adaptive=1"),
+    ("Auto +мік", "buffer=64 jitter=2 send=lock single=0 spk=auto adaptive=1 mic=1"),
+    ("Auto +дин+мік", "buffer=64 jitter=2 send=lock single=0 spk=always adaptive=1 mic=1"),
+    ("40 x1 фікс.", "buffer=40 jitter=2 send=lock single=1 spk=auto"),
+    ("48 x1 фікс.", "buffer=48 jitter=2 send=lock single=1 spk=auto"),
+    ("64 x2", "buffer=64 jitter=2 send=lock single=0 spk=auto"),
+    ("64 x2 +дин+мік", "buffer=64 jitter=2 send=lock single=0 spk=always mic=1"),
+    ("Auto (ще раз)", "buffer=64 jitter=2 send=lock single=0 spk=auto adaptive=1"),
+];
+
+/// Важке навантаження почергово (--haptics-ab heavy): чи Auto під навантаженням не гірший за Reliable.
+const AB_HEAVY: [(&str, &str); 6] = [
+    ("Auto +дин+мік #1", "buffer=64 jitter=2 send=lock single=0 spk=always adaptive=1 mic=1"),
+    ("Rel. +дин+мік #1", "buffer=64 jitter=2 send=lock single=0 spk=always mic=1"),
+    ("Auto +дин+мік #2", "buffer=64 jitter=2 send=lock single=0 spk=always adaptive=1 mic=1"),
+    ("Rel. +дин+мік #2", "buffer=64 jitter=2 send=lock single=0 spk=always mic=1"),
+    ("Auto +дин+мік #3", "buffer=64 jitter=2 send=lock single=0 spk=always adaptive=1 mic=1"),
+    ("Rel. +дин+мік #3", "buffer=64 jitter=2 send=lock single=0 spk=always mic=1"),
+];
+
 const AB_SINGLE: [(&str, &str); 9] = [
     ("40 x1", "buffer=40 jitter=2 send=lock single=1 spk=auto"),
     ("48 x1", "buffer=48 jitter=2 send=lock single=1 spk=auto"),
@@ -1034,6 +1058,8 @@ pub fn haptics_ab(set: &str) -> Result<()> {
     let profiles: &[(&str, &str)] = match set {
         "single" => &AB_SINGLE,
         "adaptive" => &AB_ADAPTIVE,
+        "stress" => &AB_STRESS,
+        "heavy" => &AB_HEAVY,
         _ => &AB_PROFILES,
     };
     println!("A/B профілів хаптики (~{} хв). Геймпад лежить нерухомо, не торкайтесь.\n", profiles.len() * 30 / 60 + 1);
@@ -1056,17 +1082,31 @@ pub fn haptics_ab(set: &str) -> Result<()> {
     }
     s.silence(0.5);
     let prof = crate::base_dir().join("data").join("live_profile.txt");
+    let raw_dir = crate::base_dir().join("logs").join("suite").join(format!("haptics-ab-{}-raw", stamp()));
+    std::fs::create_dir_all(&raw_dir)?;
     let t0 = Instant::now();
     let imu = Imu::start(t0)?;
     let mut rows_out = Vec::new();
     for &(name, p) in profiles {
         print!("  {name:<18}");
         let _ = std::io::stdout().flush();
-        std::fs::write(&prof, format!("{p}\n"))?;
+        std::fs::write(&prof, format!("{}\n", p.replace(" mic=1", "")))?;
+        // мікрофон геймпада: просто відкрити потік — міст увімкне мікрофонний трафік
+        let mic = if p.contains("mic=1") {
+            let host = cpal::default_host();
+            let dm = host.input_devices()?.find(|d| d.to_string().contains("DualSense")).context("мікрофон DualSense не знайдено")?;
+            let c = dm.default_input_config()?;
+            let st = dm.build_input_stream::<f32, _, _>(c.config(), |_: &[f32], _| {}, |e| println!("  !! мікрофон: {e}"), None)?;
+            st.play()?;
+            Some(st)
+        } else {
+            None
+        };
         std::thread::sleep(Duration::from_secs(4));
         let (ta, a) = bridge_stats()?;
         let play = play_frames(&dev, &cfg, s.frames.clone(), t0)?;
         let (tb, b) = bridge_stats()?;
+        drop(mic);
         let d = |k: &str| stat(&b, k) - stat(&a, k);
         let (pa, pb) = fit(&play); // кадр = pa*host + pb
         let host_of = |frame: f64| (frame - pb) / pa;
@@ -1080,6 +1120,7 @@ pub fn haptics_ab(set: &str) -> Result<()> {
             })
             .collect();
         let mut lat = Vec::new();
+        let mut no_edge = 0;
         let mut missed = 0;
         // рівень спокою — з паузи перед серією (між тиками ще дзвенить попередній)
         let first = host_of(ticks[0] as f64);
@@ -1112,25 +1153,44 @@ pub fn haptics_ab(set: &str) -> Result<()> {
                     quiet_since = None;
                 }
             }
-            match hit {
-                Some(ts) => lat.push((ts - t) / 1000.0),
-                None => missed += 1,
+            // «зник» — лише якщо у вікні взагалі немає вібрації (звіти по радіо можуть іти пачками,
+            // тож фронт може не впіймати; тоді удар є, але без точного моменту)
+            let present = win.iter().any(|(ts, v)| *ts >= t + 20_000.0 && (v - m).abs() > thr);
+            match (hit, present) {
+                (Some(ts), _) => lat.push((ts - t) / 1000.0),
+                (None, true) => no_edge += 1,
+                (None, false) => missed += 1,
+            }
+        }
+        // сирі дані прогону — для повторного аналізу
+        if let Ok(f) = std::fs::File::create(raw_dir.join(format!("{:02}.csv", rows_out.len()))) {
+            let mut f = std::io::BufWriter::new(f);
+            let _ = writeln!(f, "# {name}: {p}");
+            let _ = writeln!(f, "# ticks_host_us,{}", ticks.iter().map(|&k| format!("{:.0}", host_of(k as f64))).collect::<Vec<_>>().join(","));
+            let _ = writeln!(f, "host_us,accel_mag");
+            for (ts, v) in samples.iter().filter(|(ts, _)| *ts >= first - 1_000_000.0) {
+                let _ = writeln!(f, "{ts:.0},{v:.1}");
             }
         }
         lat.sort_by(|x, y| x.partial_cmp(y).unwrap());
         let q = |p: f64| if lat.is_empty() { f64::NAN } else { lat[((lat.len() - 1) as f64 * p).round() as usize] };
         let mean = lat.iter().sum::<f64>() / lat.len().max(1) as f64;
         let sd = (lat.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / lat.len().max(1) as f64).sqrt();
+        let secs = (tb - ta).max(1.0);
         let cols = format!(
-            "{:>9.1}{:>8.1}{:>8.1}{:>8}{:>8.0}{:>8.0}{:>8.0}{:>10}",
+            "{:>9.1}{:>8.1}{:>8.1}{:>8}{:>8}{:>8.0}{:>8.0}{:>8.0}{:>10}{:>8.0}{:>8.0}{:>8.0}",
             q(0.5),
             sd,
             q(0.95),
             missed,
+            no_edge,
             d("h_dropped"),
             d("lock_late"),
             d("h_bursts_lost"),
-            b["lat_audio_ms"].as_f64().map(|v| format!("{v:.1}")).unwrap_or("-".into())
+            b["lat_audio_ms"].as_f64().map(|v| format!("{v:.1}")).unwrap_or("-".into()),
+            d("bt_in") / secs,
+            d("stalls"),
+            d("mic_lost")
         );
         println!("{cols}");
         rows_out.push(format!("{name:<18}{cols}"));
@@ -1147,8 +1207,8 @@ pub fn haptics_ab(set: &str) -> Result<()> {
     let _ = std::fs::remove_file(&prof);
     let mut t = format!("DS5 Bridge — A/B профілів хаптики {}\nГеймпад: P{} {}\n\n", stamp(), s0["slot"], s0["addr"].as_str().unwrap_or(""));
     t += &format!(
-        "{:<18}{:>9}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>10}\n",
-        "профіль", "медіана", "розкид", "p95", "зникло", "викин.", "запізн.", "втр.ударів", "міст мс"
+        "{:<18}{:>9}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>10}{:>8}{:>8}{:>8}\n",
+        "профіль", "медіана", "розкид", "p95", "зникло", "без фр.", "викин.", "запізн.", "втр.ударів", "міст мс", "BT/с", "завис.", "мік.втр"
     );
     for r in &rows_out {
         t += r;
