@@ -1769,6 +1769,24 @@ mod tests {
     }
 
     #[test]
+    fn trigger_effects_reach_bt_report_byte_for_byte() {
+        let b = Bridge::new(1.0, 48);
+        let mut out = vec![0u8; 48];
+        out[0] = 0x02;
+        out[1] = 0x04 | 0x08; // дозвіл: правий і лівий тригер
+        let right = [0x26, 0xFC, 0x03, 0x00, 0xC0, 0xFF, 0x3F, 0x11, 0x22, 0x33, 30];
+        let left = [0x21, 0xFE, 0x03, 0xF8, 0xFF, 0xFF, 0x3F, 0x44, 0x55, 0x66, 0x77];
+        out[11..22].copy_from_slice(&right);
+        out[22..33].copy_from_slice(&left);
+        b.on_usb_output(&out);
+        let r = b.st.lock().pending_output.clone().unwrap();
+        // BT 0x31: [0x31, seq, 0x10, далі той самий стан, що в USB з байта 1]
+        assert_eq!(r[3], 0x04 | 0x08, "прапорці дозволу");
+        assert_eq!(&r[3 + 10..3 + 21], &right, "правий тригер без змін");
+        assert_eq!(&r[3 + 21..3 + 32], &left, "лівий тригер без змін");
+    }
+
+    #[test]
     fn fir_kernels_are_normalized_symmetric_lowpass() {
         for (k, taps) in [(fir_kernel(), FIR_TAPS), (fir_kernel_sharp(), FIR2_TAPS)] {
             assert_eq!(k.len(), taps);

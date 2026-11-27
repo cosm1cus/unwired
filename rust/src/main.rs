@@ -364,9 +364,11 @@ fn main() {
         return;
     }
     #[cfg(windows)]
-    if argv.len() >= 2 && (argv[1] == "--measure" || argv[1] == "--record-game" || argv[1] == "--measure-sweep" || argv[1] == "--suite" || argv[1] == "--haptics-ab") {
+    if argv.len() >= 2 && (argv[1] == "--measure" || argv[1] == "--record-game" || argv[1] == "--measure-sweep" || argv[1] == "--suite" || argv[1] == "--haptics-ab" || argv[1] == "--triggers") {
         open_console();
-        let r = if argv[1] == "--haptics-ab" {
+        let r = if argv[1] == "--triggers" {
+            measure::triggers()
+        } else if argv[1] == "--haptics-ab" {
             measure::haptics_ab(argv.get(2).map(|s| s.as_str()).unwrap_or(""))
         } else if argv[1] == "--suite" {
             measure::suite()

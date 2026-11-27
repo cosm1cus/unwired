@@ -1223,3 +1223,105 @@ pub fn haptics_ab(set: &str) -> Result<()> {
     println!("\n{t}Звіт: {}", path.display());
     Ok(())
 }
+
+// ---------------------------------------------------------------------------- адаптивні тригери
+/// Ефекти тригера (11 байтів поля ефекту в output-звіті): старі коди і нові (0x2x), як шлють ігри.
+const TRIGGER_EFFECTS: [(&str, [u8; 11]); 6] = [
+    ("опір (0x01)", [0x01, 0x30, 0xC0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    ("спуск (0x02)", [0x02, 0x50, 0xA0, 0xFF, 0, 0, 0, 0, 0, 0, 0]),
+    ("вібрація (0x06)", [0x06, 0x30, 0xFF, 0x20, 0, 0, 0, 0, 0, 0, 0]),
+    ("опір (0x21)", [0x21, 0xFE, 0x03, 0xF8, 0xFF, 0xFF, 0x3F, 0, 0, 0, 0]),
+    ("зброя (0x25)", [0x25, 0x08, 0x01, 0x07, 0, 0, 0, 0, 0, 0, 0]),
+    ("вібрація (0x26)", [0x26, 0xFC, 0x03, 0x00, 0xC0, 0xFF, 0x3F, 0, 0, 0, 30]),
+];
+const TRIGGER_OFF: [u8; 11] = [0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// Output-звіт 0x02 (USB, 48 байтів) з ефектом на обох тригерах — як шле гра.
+fn trigger_report(eff: &[u8; 11]) -> Vec<u8> {
+    let mut r = vec![0u8; 48];
+    r[0] = 0x02;
+    r[1] = 0x04 | 0x08; // дозвіл: правий і лівий тригер
+    r[11..22].copy_from_slice(eff);
+    r[22..33].copy_from_slice(eff);
+    r
+}
+
+/// Затримка й доставка ефектів адаптивних тригерів: надсилаємо ефект (як гра) і чекаємо, коли
+/// геймпад у вхідному звіті повідомить зміну стану тригерів (байти 41, 42, 47). Тригери не
+/// натискати. Працює однаково через міст і по кабелю.   ds5-bridge.exe --triggers
+pub fn triggers() -> Result<()> {
+    println!("Тест адаптивних тригерів (~1 хв). Тригери не натискайте.\n");
+    let api = hidapi::HidApi::new().context("HID")?;
+    let info = api
+        .device_list()
+        .find(|d| d.vendor_id() == 0x054C && matches!(d.product_id(), 0x0CE6 | 0x0DF2))
+        .context("HID DualSense не знайдено (міст запущений? геймпад підключено?)")?
+        .clone();
+    let writer = info.open_device(&api).context("відкрити HID для запису")?;
+    let t0 = Instant::now();
+    let imu = Imu::start(t0)?;
+    println!("  HID: {}", imu.name);
+    let state = |r: &[u8; 64]| (r[41], r[42], r[47]);
+    let send = |eff: &[u8; 11]| -> Result<f64> {
+        let t = t0.elapsed().as_micros() as f64;
+        writer.write(&trigger_report(eff)).context("запис output-звіту")?;
+        Ok(t)
+    };
+    let last_state = |after: f64| -> Option<(u8, u8, u8)> {
+        imu.rows.lock().iter().rev().find(|(t, _)| (*t as f64) < after).map(|(_, r)| state(r))
+    };
+    let mut lines = Vec::new();
+    let mut seen_codes = Vec::new();
+    for (name, eff) in TRIGGER_EFFECTS {
+        let mut lat = Vec::new();
+        let mut fails = 0;
+        let mut on_state = None;
+        for _ in 0..8 {
+            send(&TRIGGER_OFF)?;
+            std::thread::sleep(Duration::from_millis(350));
+            let tw = send(&eff)?;
+            let Some(off) = last_state(tw) else { continue };
+            std::thread::sleep(Duration::from_millis(350));
+            let hit = imu.rows.lock().iter().find(|(t, r)| (*t as f64) >= tw && state(r) != off).map(|(t, r)| (*t as f64, state(r)));
+            match hit {
+                Some((t, s)) => {
+                    lat.push((t - tw) / 1000.0);
+                    on_state = Some((off, s));
+                }
+                None => fails += 1,
+            }
+        }
+        lat.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let q = |p: f64| if lat.is_empty() { f64::NAN } else { lat[((lat.len() - 1) as f64 * p).round() as usize] };
+        let st = on_state.map(|(o, s)| format!("{:02x} {:02x} {:02x} → {:02x} {:02x} {:02x}", o.0, o.1, o.2, s.0, s.1, s.2)).unwrap_or("-".into());
+        let l = format!("{name:<18}{:>9.1}{:>8.1}{:>8.1}{:>8}   {st}", q(0.5), lat.first().copied().unwrap_or(f64::NAN), q(0.95), fails);
+        println!("  {l}");
+        lines.push(l);
+        if let Some((_, s)) = on_state {
+            seen_codes.push((name, s.2));
+        }
+    }
+    send(&TRIGGER_OFF)?;
+    std::thread::sleep(Duration::from_millis(200));
+    let rate = {
+        let rows = imu.rows.lock();
+        let n = rows.len() as f64;
+        let span = rows.last().map(|r| r.0).unwrap_or(1).saturating_sub(rows.first().map(|r| r.0).unwrap_or(0)) as f64 / 1e6;
+        n / span.max(0.001)
+    };
+    let _ = imu.finish();
+    let mut t = format!("DS5 Bridge — тест адаптивних тригерів {}\nHID: {}, звітів/с: {rate:.0}\n\n", stamp(), info.product_string().unwrap_or(""));
+    t += &format!("{:<18}{:>9}{:>8}{:>8}{:>8}   стан тригерів у звіті геймпада (б.41 42 47): вимк → увімк\n", "ефект", "медіана", "мін", "p95", "не діяв");
+    for l in &lines {
+        t += l;
+        t += "\n";
+    }
+    t += "\nЗатримка, мс — від запису output-звіту в Windows до першого вхідного звіту, де геймпад показав новий стан тригерів\n";
+    t += "(туди й назад: ефект до геймпада + звіт від нього). «не діяв» — зі 8 спроб стан не змінився за 350 мс.\n";
+    let dir = crate::base_dir().join("logs").join("suite");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("triggers-{}.txt", stamp()));
+    std::fs::write(&path, &t)?;
+    println!("\n{t}Звіт: {}", path.display());
+    Ok(())
+}
