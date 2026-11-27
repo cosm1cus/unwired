@@ -10,3 +10,6 @@ archive/
 
 # зібраний exe (збирається з rust/)
 /ds5-bridge*.exe
+
+# згенеровано tauri-build
+rust/gen/
