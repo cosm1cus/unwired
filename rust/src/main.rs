@@ -26,6 +26,8 @@ mod tray;
 mod ui;
 mod usbip;
 mod xbox;
+mod dsu;
+mod procs;
 
 use anyhow::{anyhow, bail, Result};
 use bridge::Bridge;

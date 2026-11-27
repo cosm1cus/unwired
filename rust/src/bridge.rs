@@ -392,6 +392,17 @@ impl Bridge {
     fn link(&self) -> Option<(Host, u16)> {
         self.link.lock().clone()
     }
+    /// Адреса підключеного геймпада.
+    pub fn peer_addr(&self) -> Option<crate::hci::Addr> {
+        let (h, hd) = self.link()?;
+        h.connection(hd).map(|c| c.0)
+    }
+
+    /// Feature-звіт з кешу (його зчитано з геймпада при підключенні).
+    pub fn feature(&self, rid: u8) -> Option<Vec<u8>> {
+        self.st.lock().features.get(&rid).cloned()
+    }
+
     pub fn linked(&self) -> bool {
         self.link().map(|(h, hd)| h.hid_open(hd)).unwrap_or(false)
     }

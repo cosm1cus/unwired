@@ -26,8 +26,8 @@ pub enum Cmd {
     CancelPair,
     Forget(Addr),
     Disconnect(usize),
-    /// як Windows бачить геймпади: DualSense або Xbox 360
-    SetMode(crate::xbox::Persona),
+    /// змінились режим або профілі ігор — перерахувати, як Windows бачить геймпади
+    ModeSettings,
 }
 
 #[derive(Clone, PartialEq)]
@@ -68,6 +68,8 @@ pub struct Status {
     pub pairing: Option<PairingView>,
     pub slots: Vec<SlotView>,
     pub paired: Vec<Addr>,
+    /// поточний режим (назва) і гра з профілю, через яку він увімкнений
+    pub mode: (String, Option<String>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -108,6 +110,7 @@ pub fn init(settings: Settings) -> Arc<Shared> {
             pairing: None,
             slots: vec![SlotView::default(); SLOTS],
             paired: Vec::new(),
+            mode: (String::new(), None),
         }),
         events: Mutex::new(VecDeque::new()),
         bridges: OnceLock::new(),
@@ -234,6 +237,10 @@ pub struct Settings {
     pub controller_mode: String,
     /// попереджати про низький заряд (20 % і 10 %)
     pub battery_alerts: bool,
+    /// профілі ігор: запущено exe → свій режим
+    pub profiles: Vec<crate::procs::GameProfile>,
+    /// DSU-сервер руху для емуляторів (UDP 26760)
+    pub dsu_server: bool,
 }
 
 impl Default for Settings {
@@ -250,6 +257,8 @@ impl Default for Settings {
             pc_speed: 1.0,
             controller_mode: "dualsense".into(),
             battery_alerts: true,
+            profiles: Vec::new(),
+            dsu_server: false,
         }
     }
 }
@@ -487,6 +496,9 @@ struct App {
     forget: Option<Addr>,
     prev_conn: [bool; SLOTS],
     minimize: bool,
+    /// поле «exe нового профілю» і список програм з вікнами для вибору
+    new_profile: String,
+    running_apps: Vec<String>,
 }
 
 pub fn run(minimized: bool) -> eframe::Result {
@@ -523,6 +535,8 @@ pub fn run(minimized: bool) -> eframe::Result {
                 forget: None,
                 prev_conn: [demo != "", false, false, false],
                 minimize: minimized,
+                new_profile: String::new(),
+                running_apps: Vec::new(),
             }))
         }),
     )
@@ -1064,11 +1078,14 @@ impl App {
 
                 section(ui, "CONTROLLER");
                 ui.horizontal(|ui| {
-                    ui.label("Windows sees");
+                    ui.label(if s.profiles.is_empty() { "Windows sees" } else { "Default" });
                     let mut m: &str = if s.controller_mode == "xbox360" { "xbox360" } else { "dualsense" };
                     segmented(ui, &mut m, &[("dualsense", "DualSense"), ("xbox360", "Xbox 360")]);
                     s.controller_mode = m.to_string();
                 });
+                if let (name, Some(exe)) = &st.mode {
+                    ui.label(RichText::new(format!("Now: {name} — {exe} is running")).size(12.0).color(ACCENT));
+                }
                 ui.add(
                     egui::Label::new(
                         RichText::new(if s.controller_mode == "xbox360" {
@@ -1081,6 +1098,55 @@ impl App {
                     )
                     .wrap(),
                 );
+                ui.add_space(6.0);
+                ui.label(RichText::new("Game profiles").strong());
+                ui.label(
+                    RichText::new("While a listed game is running, controllers switch to its mode, then back when it closes.")
+                        .size(12.0)
+                        .color(FAINT),
+                );
+                let mut remove = None;
+                for (i, p) in s.profiles.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&p.exe).font(FontId::monospace(13.0)));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button("Remove").clicked() {
+                                remove = Some(i);
+                            }
+                            let mut m: &str = if p.mode == "xbox360" { "xbox360" } else { "dualsense" };
+                            segmented(ui, &mut m, &[("xbox360", "Xbox 360"), ("dualsense", "DualSense")]);
+                            p.mode = m.to_string();
+                        });
+                    });
+                }
+                if let Some(i) = remove {
+                    s.profiles.remove(i);
+                }
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.new_profile).hint_text("game.exe").desired_width(150.0));
+                    let pick = egui::ComboBox::from_id_salt("running_apps").selected_text("running…").width(110.0).show_ui(ui, |ui| {
+                        if self.running_apps.is_empty() {
+                            ui.label(RichText::new("no windows found").color(FAINT));
+                        }
+                        for a in &self.running_apps {
+                            if ui.selectable_label(false, a).clicked() {
+                                self.new_profile = a.clone();
+                            }
+                        }
+                    });
+                    if pick.response.clicked() {
+                        self.running_apps = crate::procs::windowed_apps();
+                    }
+                    let exe = crate::procs::normalize_exe(&self.new_profile);
+                    let dup = s.profiles.iter().any(|p| crate::procs::normalize_exe(&p.exe) == exe);
+                    if ui.add_enabled(!exe.is_empty() && !dup, egui::Button::new("Add")).clicked() {
+                        s.profiles.push(crate::procs::GameProfile { exe, mode: "xbox360".into() });
+                        self.new_profile.clear();
+                    }
+                });
+                ui.add_space(6.0);
+                ui.checkbox(&mut s.dsu_server, "Motion server for emulators (DSU)")
+                    .on_hover_text("cemuhook protocol on 127.0.0.1:26760 for Cemu, Dolphin, Ryujinx/yuzu forks, Azahar. Only needed if an emulator is set to DSU, or for gyro in Xbox 360 mode. Off — no extra work at all.");
                 ui.add_space(6.0);
                 ui.checkbox(&mut s.battery_alerts, "Warn when the battery is low")
                     .on_hover_text("At 20% and 10%: a Windows notification and short clicks in the controller.");
@@ -1258,9 +1324,7 @@ impl App {
                     });
                 }
 
-                if s.controller_mode != before.controller_mode {
-                    self.cmd(Cmd::SetMode(crate::xbox::Persona::from_setting(&s.controller_mode)));
-                }
+                let mode_changed = s.controller_mode != before.controller_mode || s.profiles != before.profiles;
                 if s != before {
                     if let Some(bs) = self.sh.bridges.get() {
                         for b in bs {
@@ -1279,6 +1343,9 @@ impl App {
                     }
                     s.save();
                     *self.sh.settings.lock() = s;
+                    if mode_changed {
+                        self.cmd(Cmd::ModeSettings);
+                    }
                 }
             });
         if !open {

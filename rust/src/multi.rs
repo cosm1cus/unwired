@@ -47,6 +47,21 @@ struct Slot {
     bat_alert: u8,
 }
 
+/// Режим за налаштуваннями: профіль запущеної гри, інакше режим за замовчуванням.
+/// Без профілів процеси не перебираємо зовсім.
+fn mode_for(st: &ui::Settings) -> (crate::xbox::Persona, Option<String>) {
+    let default = crate::xbox::Persona::from_setting(&st.controller_mode);
+    if st.profiles.is_empty() {
+        return (default, None);
+    }
+    crate::procs::pick_mode(&st.profiles, &crate::procs::running_exes(), default)
+}
+
+/// Поточні налаштування (вікно тримає їх у пам'яті; у консолі — з файлу).
+fn current_settings() -> ui::Settings {
+    ui::shared().map(|s| s.settings.lock().clone()).unwrap_or_else(ui::Settings::load)
+}
+
 /// Попередження про розряд: (новий стан, чи попереджати зараз). Пороги 20 % і 10 %,
 /// кожен — раз; скидається, коли геймпад заряджається або заряд знову ≥ 30 %.
 fn battery_alert(prev: u8, pct: u8, charging: bool) -> (u8, bool) {
@@ -91,6 +106,12 @@ struct Ctx {
     lines: u32,
     /// секунди від старту для print_stats
     stats_tick: u32,
+    /// як Windows зараз бачить геймпади і через яку запущену гру (профіль), якщо через неї
+    mode: crate::xbox::Persona,
+    mode_by: Option<String>,
+    /// DSU-сервер (лише коли увімкнено в налаштуваннях)
+    dsu: Option<tokio::task::JoinHandle<()>>,
+    dsu_initial: bool,
     scan: Option<usize>, // скільки контролерів було підключено при останньому налаштуванні сканування
     paired: Vec<Addr>,
     /// data\live_profile.txt: зміна буфера/запасу на ходу (вимірювач хаптики)
@@ -132,12 +153,15 @@ pub async fn run(args: Args) -> Result<()> {
             bat_alert: 0,
         });
     }
-    let persona = crate::xbox::Persona::from_setting(&ui::Settings::load().controller_mode);
+    let start_settings = ui::Settings::load();
+    let (persona, mode_by) = mode_for(&start_settings);
     for sl in &slots {
         sl.bridge.set_persona(persona);
     }
-    if persona != crate::xbox::Persona::DualSense {
-        info!("Режим: Windows бачить геймпади як {}", persona.name());
+    match &mode_by {
+        Some(exe) => info!("Режим: Windows бачить геймпади як {} (профіль: запущено {exe})", persona.name()),
+        None if persona != crate::xbox::Persona::DualSense => info!("Режим: Windows бачить геймпади як {}", persona.name()),
+        None => {}
     }
     if let Some(sh) = ui::shared() {
         let _ = sh.bridges.set(slots.iter().map(|s| s.bridge.clone()).collect());
@@ -275,6 +299,10 @@ pub async fn run(args: Args) -> Result<()> {
         t0: Instant::now(),
         lines: 0,
         stats_tick: 0,
+        mode: persona,
+        mode_by,
+        dsu: None,
+        dsu_initial: start_settings.dsu_server,
         scan: None,
         paired: keystore().peers(),
         live_mtime: None,
@@ -433,6 +461,10 @@ pub async fn run(args: Args) -> Result<()> {
                         cx.print_stats(&host);
                         cx.write_live_stats();
                         cx.check_batteries();
+                        cx.update_dsu();
+                    }
+                    if n_tick % 30 == 0 {
+                        cx.apply_mode();
                     }
                     cx.publish();
                     if n_tick % 5 == 0 {
@@ -853,7 +885,49 @@ impl Ctx {
                     host.disconnect(h, 0x13).await;
                 }
             }
-            ui::Cmd::SetMode(p) => self.set_mode(p),
+            ui::Cmd::ModeSettings => self.apply_mode(),
+        }
+    }
+
+    /// Перерахувати режим (налаштування змінились або гра з профілю запустилась/закрилась).
+    fn apply_mode(&mut self) {
+        let (want, by) = mode_for(&current_settings());
+        if by != self.mode_by {
+            match (&by, &self.mode_by) {
+                (Some(exe), _) => {
+                    info!("Профіль: запущено {exe} → {}", want.name());
+                    if want != self.mode {
+                        ui::event(Kind::Info, format!("{exe} started — switching controllers to {}.", want.name()));
+                    }
+                }
+                (None, Some(exe)) => {
+                    info!("Профіль: {exe} закрито → {}", want.name());
+                    if want != self.mode {
+                        ui::event(Kind::Info, format!("{exe} closed — back to {}.", want.name()));
+                    }
+                }
+                (None, None) => {}
+            }
+            self.mode_by = by;
+        }
+        if want != self.mode {
+            self.mode = want;
+            self.set_mode(want);
+        }
+        self.publish();
+    }
+
+    /// DSU-сервер: запустити або зупинити за налаштуванням.
+    fn update_dsu(&mut self) {
+        let want = ui::shared().map(|s| s.settings.lock().dsu_server).unwrap_or(self.dsu_initial);
+        if want && self.dsu.is_none() {
+            let bridges: Vec<Arc<Bridge>> = self.slots.iter().map(|s| s.bridge.clone()).collect();
+            self.dsu = Some(tokio::spawn(crate::dsu::serve(bridges)));
+        } else if !want {
+            if let Some(t) = self.dsu.take() {
+                t.abort();
+                info!("DSU: сервер вимкнено");
+            }
         }
     }
 
@@ -1029,15 +1103,17 @@ impl Ctx {
             })
             .collect();
         let pairing = self.pairing.as_ref().map(|p| ui::PairingView { until: p.until, found: p.target });
+        let mode = (self.mode.name().to_string(), self.mode_by.clone());
         let changed = {
             let s = sh.status.lock();
-            s.slots != views || s.pairing != pairing || s.paired != self.paired
+            s.slots != views || s.pairing != pairing || s.paired != self.paired || s.mode != mode
         };
         if changed {
             ui::update(|s| {
                 s.slots = views;
                 s.pairing = pairing;
                 s.paired = self.paired.clone();
+                s.mode = mode;
             });
         }
     }

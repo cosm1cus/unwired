@@ -29,6 +29,15 @@ pub fn crc32(seed: u8, data: &[u8]) -> u32 {
     !c
 }
 
+/// Звичайний CRC32 (zlib) — для DSU.
+pub fn crc32_plain(data: &[u8]) -> u32 {
+    let mut c = 0xFFFF_FFFFu32;
+    for &b in data {
+        c = CRC_TABLE[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8);
+    }
+    !c
+}
+
 /// Записує CRC у останні 4 байти буфера.
 pub fn seal(seed: u8, r: &mut [u8]) {
     let n = r.len() - 4;
@@ -105,6 +114,11 @@ mod report_tests {
         assert!(!crc_ok(IN_SEED, &r), "інший seed — інша CRC");
         r[10] ^= 1;
         assert!(!crc_ok(OUT_SEED, &r), "зіпсований байт має ламати CRC");
+    }
+
+    #[test]
+    fn crc32_plain_check_value() {
+        assert_eq!(crc32_plain(b"123456789"), 0xCBF4_3926);
     }
 
     #[test]
