@@ -990,3 +990,162 @@ pub fn suite() -> Result<()> {
     println!("\n{t}\nЗвіт: {}", dir.join("report.txt").display());
     Ok(())
 }
+
+// ---------------------------------------------------------------------------- A/B профілів хаптики
+/// Профілі для порівняння: (назва, рядок live_profile.txt).
+const AB_PROFILES: [(&str, &str); 10] = [
+    ("64 x2 (зараз)", "buffer=64 jitter=2 send=lock single=0 spk=auto"),
+    ("56 x2", "buffer=56 jitter=2 send=lock single=0 spk=auto"),
+    ("48 x2", "buffer=48 jitter=2 send=lock single=0 spk=auto"),
+    ("40 x2 (як PS5)", "buffer=40 jitter=2 send=lock single=0 spk=auto"),
+    ("48 x2 jitter1", "buffer=48 jitter=1 send=lock single=0 spk=auto"),
+    ("48 x1", "buffer=48 jitter=2 send=lock single=1 spk=auto"),
+    ("40 x1", "buffer=40 jitter=2 send=lock single=1 spk=auto"),
+    ("64 x2 +динамік", "buffer=64 jitter=2 send=lock single=0 spk=always"),
+    ("48 x2 +динамік", "buffer=48 jitter=2 send=lock single=0 spk=always"),
+    ("40 x2 +динамік", "buffer=40 jitter=2 send=lock single=0 spk=always"),
+];
+
+/// Друга серія (--haptics-ab single): 1 кадр на пакет під навантаженням динаміком.
+const AB_SINGLE: [(&str, &str); 9] = [
+    ("40 x1", "buffer=40 jitter=2 send=lock single=1 spk=auto"),
+    ("48 x1", "buffer=48 jitter=2 send=lock single=1 spk=auto"),
+    ("56 x1", "buffer=56 jitter=2 send=lock single=1 spk=auto"),
+    ("64 x1", "buffer=64 jitter=2 send=lock single=1 spk=auto"),
+    ("40 x1 +динамік", "buffer=40 jitter=2 send=lock single=1 spk=always"),
+    ("48 x1 +динамік", "buffer=48 jitter=2 send=lock single=1 spk=always"),
+    ("56 x1 +динамік", "buffer=56 jitter=2 send=lock single=1 spk=always"),
+    ("64 x1 +динамік", "buffer=64 jitter=2 send=lock single=1 spk=always"),
+    ("64 x2 +динамік", "buffer=64 jitter=2 send=lock single=0 spk=always"),
+];
+
+/// Порівняння профілів хаптики за акселерометром геймпада: для кожного — 100 тиків, затримка
+/// від Windows до вібрації (медіана, розкид, p95) і скільки тиків геймпад не відтворив.
+/// Запуск: ds5-bridge.exe --haptics-ab   (міст працює, геймпад лежить нерухомо).
+/// `set` = "single" — друга серія (1 кадр на пакет під навантаженням).
+pub fn haptics_ab(set: &str) -> Result<()> {
+    let profiles: &[(&str, &str)] = if set == "single" { &AB_SINGLE } else { &AB_PROFILES };
+    println!("A/B профілів хаптики (~{} хв). Геймпад лежить нерухомо, не торкайтесь.\n", profiles.len() * 30 / 60 + 1);
+    let (_, s0) = bridge_stats()?;
+    println!("  Геймпад P{} {}", s0["slot"], s0["addr"].as_str().unwrap_or(""));
+    let settings = crate::ui::Settings::load();
+    let dev = find_output()?;
+    let cfg = dev.default_output_config()?;
+    if cfg.channels() != 4 || cfg.sample_rate() != 48_000 {
+        bail!("очікую DualSense 4 канали 48 кГц, а маю {} × {}", cfg.channels(), cfg.sample_rate());
+    }
+    // 60 тиків по 400 мс (150 Гц, −6 дБ): актуатор дзвенить ~150 мс, тож між тиками — тиша
+    let mut s = Seq { frames: Vec::new(), segs: Vec::new() };
+    s.silence(1.0);
+    let mut ticks = Vec::new();
+    for k in 0..60 {
+        ticks.push(s.frames.len());
+        s.add(format!("tick #{k}"), true, true, tick(150.0, 0.5));
+        s.silence(0.4 - 0.040);
+    }
+    s.silence(0.5);
+    let prof = crate::base_dir().join("data").join("live_profile.txt");
+    let t0 = Instant::now();
+    let imu = Imu::start(t0)?;
+    let mut rows_out = Vec::new();
+    for &(name, p) in profiles {
+        print!("  {name:<18}");
+        let _ = std::io::stdout().flush();
+        std::fs::write(&prof, format!("{p}\n"))?;
+        std::thread::sleep(Duration::from_secs(4));
+        let (ta, a) = bridge_stats()?;
+        let play = play_frames(&dev, &cfg, s.frames.clone(), t0)?;
+        let (tb, b) = bridge_stats()?;
+        let d = |k: &str| stat(&b, k) - stat(&a, k);
+        let (pa, pb) = fit(&play); // кадр = pa*host + pb
+        let host_of = |frame: f64| (frame - pb) / pa;
+        let samples: Vec<(f64, f64)> = imu
+            .rows
+            .lock()
+            .iter()
+            .map(|(t, r)| {
+                let i16_at = |i: usize| i16::from_le_bytes([r[i], r[i + 1]]) as f64;
+                (*t as f64, (i16_at(22).powi(2) + i16_at(24).powi(2) + i16_at(26).powi(2)).sqrt())
+            })
+            .collect();
+        let mut lat = Vec::new();
+        let mut missed = 0;
+        // рівень спокою — з паузи перед серією (між тиками ще дзвенить попередній)
+        let first = host_of(ticks[0] as f64);
+        let base: Vec<f64> = samples.iter().filter(|(ts, _)| *ts >= first - 900_000.0 && *ts < first - 50_000.0).map(|s| s.1).collect();
+        if base.len() < 20 {
+            bail!("замало даних акселерометра перед серією");
+        }
+        let m = base.iter().sum::<f64>() / base.len() as f64;
+        let sd = (base.iter().map(|v| (v - m).powi(2)).sum::<f64>() / base.len() as f64).sqrt();
+        let thr = (6.0 * sd).max(60.0);
+        for &f in &ticks {
+            let t = host_of(f as f64);
+            // фронт: два вибірки поспіль над порогом після щонайменше 15 мс тиші
+            let win: Vec<&(f64, f64)> = samples.iter().filter(|(ts, _)| *ts >= t - 20_000.0 && *ts < t + 380_000.0).collect();
+            let mut quiet_since: Option<f64> = None;
+            let mut hit = None;
+            for w in win.windows(2) {
+                let (t1, v1) = *w[0];
+                let (_t2, v2) = *w[1];
+                let above1 = (v1 - m).abs() > thr;
+                let above2 = (v2 - m).abs() > thr;
+                if !above1 {
+                    quiet_since.get_or_insert(t1);
+                } else if above2 && quiet_since.is_some_and(|q| t1 - q >= 15_000.0) && t1 >= t {
+                    hit = Some(t1);
+                    break;
+                } else if !above2 {
+                    // поодинокий викид — шум, чекаємо далі
+                } else {
+                    quiet_since = None;
+                }
+            }
+            match hit {
+                Some(ts) => lat.push((ts - t) / 1000.0),
+                None => missed += 1,
+            }
+        }
+        lat.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        let q = |p: f64| if lat.is_empty() { f64::NAN } else { lat[((lat.len() - 1) as f64 * p).round() as usize] };
+        let mean = lat.iter().sum::<f64>() / lat.len().max(1) as f64;
+        let sd = (lat.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / lat.len().max(1) as f64).sqrt();
+        let cols = format!(
+            "{:>9.1}{:>8.1}{:>8.1}{:>8}{:>8.0}{:>8.0}{:>8.0}{:>10}",
+            q(0.5),
+            sd,
+            q(0.95),
+            missed,
+            d("h_dropped"),
+            d("lock_late"),
+            d("h_bursts_lost"),
+            b["lat_audio_ms"].as_f64().map(|v| format!("{v:.1}")).unwrap_or("-".into())
+        );
+        println!("{cols}");
+        rows_out.push(format!("{name:<18}{cols}"));
+        let _ = (ta, tb);
+    }
+    let _ = imu.finish();
+    // повернути налаштування користувача
+    let spk = if !settings.speaker { "off" } else if settings.speaker_auto { "auto" } else { "always" };
+    std::fs::write(&prof, format!("buffer={} jitter=2 send=lock single=0 spk={spk}\n", settings.controller_buffer()))?;
+    std::thread::sleep(Duration::from_secs(2));
+    let _ = std::fs::remove_file(&prof);
+    let mut t = format!("DS5 Bridge — A/B профілів хаптики {}\nГеймпад: P{} {}\n\n", stamp(), s0["slot"], s0["addr"].as_str().unwrap_or(""));
+    t += &format!(
+        "{:<18}{:>9}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>10}\n",
+        "профіль", "медіана", "розкид", "p95", "зникло", "викин.", "запізн.", "втр.ударів", "міст мс"
+    );
+    for r in &rows_out {
+        t += r;
+        t += "\n";
+    }
+    t += "\nЗатримка, мс — від Windows до перших коливань за акселерометром геймпада (зі сталою часткою Windows/IMU).\n";
+    t += "зникло — тиків із 60 без коливань; викин./запізн./втр.ударів — лічильники моста (h_dropped, lock_late, h_bursts_lost).\n";
+    let dir = crate::base_dir().join("logs").join("suite");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("haptics-ab-{}.txt", stamp()));
+    std::fs::write(&path, &t)?;
+    println!("\n{t}Звіт: {}", path.display());
+    Ok(())
+}
