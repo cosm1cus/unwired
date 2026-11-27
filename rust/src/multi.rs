@@ -43,6 +43,24 @@ struct Slot {
     rate_in: u32,
     lat_in: Option<f32>,
     lat_au: Option<f32>,
+    /// на якому порозі заряду вже попередили (0 — ще ні); див. battery_alert
+    bat_alert: u8,
+}
+
+/// Попередження про розряд: (новий стан, чи попереджати зараз). Пороги 20 % і 10 %,
+/// кожен — раз; скидається, коли геймпад заряджається або заряд знову ≥ 30 %.
+fn battery_alert(prev: u8, pct: u8, charging: bool) -> (u8, bool) {
+    if charging || pct >= 30 {
+        return (0, false);
+    }
+    let level = if pct <= 10 {
+        10
+    } else if pct <= 20 {
+        20
+    } else {
+        0
+    };
+    if level != 0 && (prev == 0 || level < prev) { (level, true) } else { (prev, false) }
 }
 
 /// «Догонялки» після обриву: скільки кликати сам, тривалість виклику, пауза-прослуховування.
@@ -111,7 +129,15 @@ pub async fn run(args: Args) -> Result<()> {
             rate_in: 0,
             lat_in: None,
             lat_au: None,
+            bat_alert: 0,
         });
+    }
+    let persona = crate::xbox::Persona::from_setting(&ui::Settings::load().controller_mode);
+    for sl in &slots {
+        sl.bridge.set_persona(persona);
+    }
+    if persona != crate::xbox::Persona::DualSense {
+        info!("Режим: Windows бачить геймпади як {}", persona.name());
     }
     if let Some(sh) = ui::shared() {
         let _ = sh.bridges.set(slots.iter().map(|s| s.bridge.clone()).collect());
@@ -406,6 +432,7 @@ pub async fn run(args: Args) -> Result<()> {
                     if n_tick % 10 == 0 {
                         cx.print_stats(&host);
                         cx.write_live_stats();
+                        cx.check_batteries();
                     }
                     cx.publish();
                     if n_tick % 5 == 0 {
@@ -453,6 +480,31 @@ pub async fn run(args: Args) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Підключити віртуальний пристрій слота до Windows (usbip attach), якщо ще не підключено.
+async fn attach_virtual(b: &Bridge, busid: &str, port: &Arc<Mutex<Option<String>>>, reg: &usbip::Registry, exe: &Option<String>, n: usize) {
+    if port.lock().is_some() {
+        return;
+    }
+    let what = b.persona().name();
+    if reg.sessions(busid) > 0 {
+        info!("  P{n}: Windows уже підключена до віртуального пристрою ({busid})");
+        *port.lock() = Some("?".into());
+        return;
+    }
+    let Some(exe) = exe else { return };
+    let (ok, out) = driver::run_cmd(exe, &["attach", "-r", "127.0.0.1", "-b", busid, "--once", "-t"]).await;
+    let p = out.trim().to_string();
+    if ok && !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) {
+        info!("  P{n}: віртуальний пристрій ({what}) підключено (usbip порт {p})");
+        let as_what = if what == "DualSense" { "a wired DualSense".to_string() } else { format!("an {what}") };
+        ui::event(Kind::Good, format!("P{n}: Windows sees the controller as {as_what} (USB port {p})."));
+        *port.lock() = Some(p);
+    } else {
+        warn!("  P{n}: usbip attach -> помилка: {out}");
+        ui::event(Kind::Warn, format!("P{n}: could not attach the virtual controller to Windows: {out}"));
+    }
 }
 
 async fn detach(exe: &Option<String>, port: &Arc<Mutex<Option<String>>>) {
@@ -583,25 +635,10 @@ impl Ctx {
                     b.fetch_feature(*rid, Duration::from_millis(300)).await;
                 }
             }
-            if no_attach || port.lock().is_some() {
+            if no_attach {
                 return;
             }
-            if reg.sessions(&busid) > 0 {
-                info!("  P{n}: Windows уже підключена до віртуального DualSense ({busid})");
-                *port.lock() = Some("?".into());
-                return;
-            }
-            let Some(exe) = exe else { return };
-            let (ok, out) = driver::run_cmd(&exe, &["attach", "-r", "127.0.0.1", "-b", &busid, "--once", "-t"]).await;
-            let p = out.trim().to_string();
-            if ok && !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) {
-                info!("  P{n}: віртуальний DualSense підключено (usbip порт {p})");
-                ui::event(Kind::Good, format!("P{n}: Windows sees the controller as a wired DualSense (USB port {p})."));
-                *port.lock() = Some(p);
-            } else {
-                warn!("  P{n}: usbip attach -> помилка: {out}");
-                ui::event(Kind::Warn, format!("P{n}: could not attach the virtual controller to Windows: {out}"));
-            }
+            attach_virtual(&b, &busid, &port, &reg, &exe, n).await;
         });
         self.lines = 0; // заголовок статистики — знову
         self.update_scan(host).await;
@@ -632,7 +669,7 @@ impl Ctx {
         let (exe, port, n) = (self.usbip_exe.clone(), sl.port.clone(), sl.n);
         sl.detach = Some(tokio::spawn(async move {
             tokio::time::sleep(DETACH_AFTER).await;
-            info!("P{n}: геймпад не повернувся — прибираю віртуальний DualSense з Windows");
+            info!("P{n}: геймпад не повернувся — прибираю віртуальний пристрій з Windows");
             ui::event(Kind::Info, format!("P{n}: controller did not come back — removed the virtual controller from Windows."));
             detach(&exe, &port).await;
         }));
@@ -816,6 +853,58 @@ impl Ctx {
                     host.disconnect(h, 0x13).await;
                 }
             }
+            ui::Cmd::SetMode(p) => self.set_mode(p),
+        }
+    }
+
+    /// Новий режим (DualSense / Xbox 360): Windows має перепідключити віртуальні пристрої,
+    /// бо вони тепер інші (інші VID/PID і драйвер).
+    fn set_mode(&mut self, p: crate::xbox::Persona) {
+        info!("Режим: {}", p.name());
+        for sl in &self.slots {
+            if sl.bridge.persona() == p {
+                continue;
+            }
+            sl.bridge.set_persona(p);
+            let (b, busid, port, reg, exe, n, connected) =
+                (sl.bridge.clone(), sl.busid.clone(), sl.port.clone(), self.reg.clone(), self.usbip_exe.clone(), sl.n, sl.handle.is_some());
+            let no_attach = self.args.no_attach;
+            tokio::spawn(async move {
+                if port.lock().is_some() {
+                    detach(&exe, &port).await;
+                    // нова сесія можлива лише після того, як Windows закрила стару
+                    let t0 = Instant::now();
+                    while reg.sessions(&busid) > 0 && t0.elapsed() < Duration::from_secs(5) {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                }
+                if connected && !no_attach {
+                    attach_virtual(&b, &busid, &port, &reg, &exe, n).await;
+                }
+            });
+        }
+    }
+
+    /// Раз на секунду: попередити про розряд (вікно, сповіщення Windows, клацання в геймпаді).
+    fn check_batteries(&mut self) {
+        let on = ui::shared().map(|s| s.settings.lock().battery_alerts).unwrap_or(true);
+        for sl in self.slots.iter_mut() {
+            if sl.handle.is_none() {
+                continue;
+            }
+            let Some((pct, charging)) = sl.bridge.battery() else { continue };
+            let (state, fire) = battery_alert(sl.bat_alert, pct, charging);
+            sl.bat_alert = state;
+            if !fire || !on {
+                continue;
+            }
+            let n = sl.n;
+            info!("P{n}: низький заряд геймпада — {pct}%");
+            ui::event(Kind::Warn, format!("P{n}: controller battery low — {pct}%. Plug it in soon."));
+            #[cfg(windows)]
+            crate::tray::notify("DS5 Bridge", &format!("P{n}: controller battery low — {pct}%"));
+            // у грі на весь екран сповіщень Windows не видно — клацання в руках помітні завжди
+            sl.bridge.play_test(bridge::TestSignal::Ticks(if state <= 10 { 3 } else { 2 }));
         }
     }
 
@@ -1055,6 +1144,19 @@ impl Watchdog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn battery_alert_thresholds() {
+        assert_eq!(battery_alert(0, 55, false), (0, false));
+        assert_eq!(battery_alert(0, 15, false), (20, true), "перший поріг");
+        assert_eq!(battery_alert(20, 15, false), (20, false), "двічі не попереджаємо");
+        assert_eq!(battery_alert(20, 5, false), (10, true), "другий поріг");
+        assert_eq!(battery_alert(10, 5, false), (10, false));
+        assert_eq!(battery_alert(10, 5, true), (0, false), "заряджається — скидання");
+        assert_eq!(battery_alert(20, 25, false), (20, false), "25 % — ще не скидаємо");
+        assert_eq!(battery_alert(20, 35, false), (0, false));
+        assert_eq!(battery_alert(0, 5, false), (10, true), "підключили вже розрядженим");
+    }
 
     #[test]
     fn stats_line_schedule() {

@@ -25,6 +25,7 @@ mod opus;
 mod tray;
 mod ui;
 mod usbip;
+mod xbox;
 
 use anyhow::{anyhow, bail, Result};
 use bridge::Bridge;

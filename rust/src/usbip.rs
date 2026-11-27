@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use crate::xbox::{self, Persona};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -69,6 +70,9 @@ impl Registry {
     fn get(&self, busid: &str) -> Option<Arc<Bridge>> {
         self.0.lock().get(busid).cloned()
     }
+    fn persona(&self, busid: &str) -> Persona {
+        self.get(busid).map(|b| b.persona()).unwrap_or_default()
+    }
     fn list(&self) -> Vec<String> {
         let mut v: Vec<String> = self.0.lock().keys().cloned().collect();
         v.sort();
@@ -76,7 +80,7 @@ impl Registry {
     }
 }
 
-fn device_struct(busid: &str) -> Vec<u8> {
+fn device_struct(busid: &str, persona: Persona) -> Vec<u8> {
     let devnum: u32 = busid.rsplit('-').next().and_then(|x| x.parse().ok()).unwrap_or(1) + 1;
     let mut v = Vec::with_capacity(312);
     let mut path = format!("/sys/devices/ds5bridge/{busid}").into_bytes();
@@ -88,11 +92,30 @@ fn device_struct(busid: &str) -> Vec<u8> {
     v.extend_from_slice(&1u32.to_be_bytes()); // busnum
     v.extend_from_slice(&devnum.to_be_bytes());
     v.extend_from_slice(&2u32.to_be_bytes()); // speed: full
-    v.extend_from_slice(&VID.to_be_bytes());
-    v.extend_from_slice(&PID.to_be_bytes());
-    v.extend_from_slice(&BCD.to_be_bytes());
-    v.extend_from_slice(&[0, 0, 0, 1, 1, 4]);
+    match persona {
+        Persona::DualSense => {
+            v.extend_from_slice(&VID.to_be_bytes());
+            v.extend_from_slice(&PID.to_be_bytes());
+            v.extend_from_slice(&BCD.to_be_bytes());
+            // клас/підклас/протокол пристрою, номер конфігурації, конфігурацій, інтерфейсів
+            v.extend_from_slice(&[0, 0, 0, 1, 1, 4]);
+        }
+        Persona::Xbox360 => {
+            v.extend_from_slice(&xbox::VID.to_be_bytes());
+            v.extend_from_slice(&xbox::PID.to_be_bytes());
+            v.extend_from_slice(&xbox::BCD.to_be_bytes());
+            v.extend_from_slice(&[0xFF, 0xFF, 0xFF, 1, 1, 1]);
+        }
+    }
     v
+}
+
+/// Інтерфейси для OP_REP_DEVLIST: (клас, підклас, протокол).
+fn interfaces(persona: Persona) -> &'static [(u8, u8, u8)] {
+    match persona {
+        Persona::DualSense => &[(1, 1, 0), (1, 2, 0), (1, 2, 0), (3, 0, 0)],
+        Persona::Xbox360 => &[(0xFF, 0x5D, 0x01)],
+    }
 }
 
 /// Сервер; живе весь час роботи моста. Помилка — порт зайнятий (міст уже запущений).
@@ -129,8 +152,9 @@ async fn handle_client(mut sock: TcpStream, reg: Registry) -> std::io::Result<()
         out.extend_from_slice(&0u32.to_be_bytes());
         out.extend_from_slice(&(list.len() as u32).to_be_bytes());
         for busid in list {
-            out.extend_from_slice(&device_struct(&busid));
-            for (c, s, p) in [(1, 1, 0), (1, 2, 0), (1, 2, 0), (3, 0, 0)] {
+            let persona = reg.persona(&busid);
+            out.extend_from_slice(&device_struct(&busid, persona));
+            for &(c, s, p) in interfaces(persona) {
                 out.extend_from_slice(&[c, s, p, 0]);
             }
         }
@@ -153,19 +177,22 @@ async fn handle_client(mut sock: TcpStream, reg: Registry) -> std::io::Result<()
     let mut out = USBIP_VERSION.to_be_bytes().to_vec();
     out.extend_from_slice(&OP_REP_IMPORT.to_be_bytes());
     out.extend_from_slice(&0u32.to_be_bytes());
-    out.extend_from_slice(&device_struct(&busid));
+    let persona = bridge.persona();
+    out.extend_from_slice(&device_struct(&busid, persona));
     sock.write_all(&out).await?;
-    info!("Windows підключила віртуальний DualSense ({busid})");
+    info!("Windows підключила віртуальний пристрій: {} ({busid})", persona.name());
     bridge.stats.inc("usb_sessions");
     reg.session_delta(&busid, true);
     let r = Session::run(sock, bridge.clone()).await;
     reg.session_delta(&busid, false);
-    info!("Windows відключила віртуальний DualSense ({busid})");
+    info!("Windows відключила віртуальний пристрій ({busid})");
     r
 }
 
 struct Session {
     bridge: Arc<Bridge>,
+    /// як Windows бачить пристрій у цій сесії (не міняється, доки сесія жива)
+    persona: Persona,
     out: mpsc::UnboundedSender<Vec<u8>>,
     pending_in: Arc<Mutex<VecDeque<u32>>>,
     timers: Arc<Mutex<HashSet<u32>>>,
@@ -201,8 +228,10 @@ impl Session {
             }
         });
         let now = Instant::now();
+        let persona = bridge.persona();
         let mut s = Session {
             bridge: bridge.clone(),
+            persona,
             out: out.clone(),
             pending_in: Arc::new(Mutex::new(VecDeque::new())),
             timers: Arc::new(Mutex::new(HashSet::new())),
@@ -219,7 +248,7 @@ impl Session {
             tokio::spawn(async move {
                 loop {
                     b.input_notify.notified().await;
-                    deliver_input(&b, &pend, &out);
+                    deliver_input(&b, &pend, &out, persona);
                 }
             })
         };
@@ -293,6 +322,9 @@ impl Session {
 
     #[allow(clippy::too_many_arguments)]
     fn on_submit(&mut self, seq: u32, dir: u32, ep: u32, start_frame: i32, npk: i32, setup: [u8; 8], data: Vec<u8>, iso: Vec<u8>) {
+        if self.persona == Persona::Xbox360 {
+            return self.on_submit_xbox(seq, dir, ep, setup, data);
+        }
         match (ep, dir) {
             (0, _) => self.control(seq, dir, setup, data),
             (EP_AUDIO_OUT, 0) => self.audio_out(seq, npk, &data, &iso, start_frame),
@@ -311,6 +343,79 @@ impl Session {
                 warn!("USB/IP: URB на невідомий ендпоінт ep={ep} dir={dir}");
                 self.reply(seq, EPIPE, &[], 0);
             }
+        }
+    }
+
+    /// Режим Xbox 360: керуючі запити, звіти геймпада (IN) і вібрація (OUT).
+    fn on_submit_xbox(&mut self, seq: u32, dir: u32, ep: u32, setup: [u8; 8], data: Vec<u8>) {
+        match (ep, dir) {
+            (0, _) => self.control_xbox(seq, dir, setup, data),
+            (xbox::EP_IN, 1) => {
+                self.pending_in.lock().push_back(seq);
+                if self.bridge.is_fresh() {
+                    self.bridge.input_notify.notify_one();
+                }
+            }
+            (xbox::EP_OUT, 0) => {
+                if let Some((large, small)) = xbox::rumble(&data) {
+                    self.bridge.set_rumble(large, small);
+                }
+                self.reply(seq, 0, &[], data.len() as i32);
+            }
+            _ => {
+                warn!("USB/IP (Xbox): URB на невідомий ендпоінт ep={ep} dir={dir}");
+                self.reply(seq, EPIPE, &[], 0);
+            }
+        }
+    }
+
+    fn control_xbox(&mut self, seq: u32, dir: u32, setup: [u8; 8], data: Vec<u8>) {
+        let (bm, req) = (setup[0], setup[1]);
+        let wv = u16::from_le_bytes([setup[2], setup[3]]);
+        let wi = u16::from_le_bytes([setup[4], setup[5]]);
+        let wl = u16::from_le_bytes([setup[6], setup[7]]) as usize;
+        let mut status = 0;
+        let mut resp: Vec<u8> = vec![];
+        match (bm, req) {
+            (0x80, 0x06) => match (wv >> 8, (wv & 0xFF) as u8) {
+                (1, _) => resp = xbox::DEVICE_DESC.to_vec(),
+                (2, _) => resp = xbox::CONFIG_DESC.to_vec(),
+                (3, 0) => resp = vec![4, 3, 9, 4],
+                (3, idx) => match xbox::string(idx) {
+                    Some(s) => {
+                        let u: Vec<u8> = s.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
+                        resp = vec![(u.len() + 2) as u8, 3];
+                        resp.extend(u);
+                    }
+                    None => status = EPIPE,
+                },
+                _ => status = EPIPE,
+            },
+            (0x80, 0x00) => resp = vec![0, 0],
+            (0x81 | 0x82, 0x00) => resp = vec![0, 0],
+            (0x80, 0x08) => resp = vec![1],
+            (0x00, 0x09) => info!("  SET_CONFIGURATION {wv} (Xbox 360)"),
+            (0x00..=0x02, 0x01 | 0x03) => {}
+            (0x01, 0x0B) => {
+                self.alt.insert(wi, wv);
+            }
+            (0x81, 0x0A) => resp = vec![*self.alt.get(&wi).unwrap_or(&0) as u8],
+            _ => {
+                status = EPIPE;
+                if self.seen.insert((bm, req, wv, wi)) {
+                    info!("  ?? (Xbox) невідомий запит bm={bm:#04x} req={req:#04x} wValue={wv:#06x} wIndex={wi:#06x} wLength={wl} -> STALL");
+                }
+            }
+        }
+        if req == 0x06 && status == 0 && self.seen.insert((bm, req, wv, wi)) {
+            info!("  GET_DESCRIPTOR {wv:#06x} (Xbox) -> {} байт", resp.len().min(wl));
+        }
+        resp.truncate(wl);
+        if dir == 1 {
+            let n = resp.len() as i32;
+            self.reply(seq, status, &resp, n);
+        } else {
+            self.reply(seq, status, &[], data.len() as i32);
         }
     }
 
@@ -538,13 +643,16 @@ impl Session {
     }
 }
 
-fn deliver_input(b: &Bridge, pend: &Mutex<VecDeque<u32>>, out: &mpsc::UnboundedSender<Vec<u8>>) {
+fn deliver_input(b: &Bridge, pend: &Mutex<VecDeque<u32>>, out: &mpsc::UnboundedSender<Vec<u8>>, persona: Persona) {
     let seq = {
         let mut p = pend.lock();
         if p.is_empty() {
             return;
         }
-        let Some(inp) = b.take_input(true) else { return };
+        let Some(mut inp) = b.take_input(true) else { return };
+        if persona == Persona::Xbox360 {
+            inp = xbox::input_report(&inp).to_vec();
+        }
         let seq = p.pop_front().unwrap();
         let _ = out.send(ret_submit(seq, 0, &inp, inp.len() as i32, -1, &[], 0));
         seq
@@ -586,7 +694,7 @@ mod tests {
 
     #[test]
     fn device_struct_layout() {
-        let v = device_struct("1-3");
+        let v = device_struct("1-3", Persona::DualSense);
         assert_eq!(v.len(), 312);
         assert!(v[..256].starts_with(b"/sys/devices/ds5bridge/1-3"));
         assert_eq!(&v[256..259], b"1-3");
@@ -594,6 +702,16 @@ mod tests {
         assert_eq!(u32::from_be_bytes(v[292..296].try_into().unwrap()), 4, "devnum = порт + 1");
         assert_eq!(u16::from_be_bytes([v[300], v[301]]), VID);
         assert_eq!(u16::from_be_bytes([v[302], v[303]]), PID);
+    }
+
+    #[test]
+    fn device_struct_xbox() {
+        let v = device_struct("1-1", Persona::Xbox360);
+        assert_eq!(v.len(), 312);
+        assert_eq!(u16::from_be_bytes([v[300], v[301]]), xbox::VID);
+        assert_eq!(u16::from_be_bytes([v[302], v[303]]), xbox::PID);
+        assert_eq!(&v[306..312], &[0xFF, 0xFF, 0xFF, 1, 1, 1]);
+        assert_eq!(interfaces(Persona::Xbox360).len(), 1);
     }
 
     #[test]

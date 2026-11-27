@@ -271,6 +271,8 @@ pub struct Bridge {
     pub pc: Mutex<crate::pcmode::PcState>,
     /// номер гравця для повідомлень (1, 2…)
     pub player: std::sync::atomic::AtomicU8,
+    /// як Windows бачить цей геймпад (xbox::Persona); міняється лише між USB-сесіями
+    persona: std::sync::atomic::AtomicU8,
     t0: Instant,
     notes: Mutex<u32>,
 }
@@ -352,6 +354,7 @@ impl Bridge {
             single: std::sync::atomic::AtomicBool::new(false),
             pc: Mutex::new(Default::default()),
             player: std::sync::atomic::AtomicU8::new(1),
+            persona: std::sync::atomic::AtomicU8::new(0),
             t0: Instant::now(),
             notes: Mutex::new(0),
         })
@@ -664,6 +667,18 @@ impl Bridge {
                 self.send_raw(&ds5::lightbar_report(seq, rgb, leds, true));
             }
         }
+    }
+
+    pub fn persona(&self) -> crate::xbox::Persona {
+        crate::xbox::Persona::from_u8(self.persona.load(std::sync::atomic::Ordering::Relaxed))
+    }
+    pub fn set_persona(&self, p: crate::xbox::Persona) {
+        self.persona.store(p.to_u8(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Вібрація від гри в режимі Xbox 360 → вібрація DualSense (через звичайний шлях output-звітів).
+    pub fn set_rumble(&self, large: u8, small: u8) {
+        self.on_usb_output(&crate::xbox::dualsense_rumble_report(large, small));
     }
 
     /// Заряд батареї: (відсотки, заряджається) з останнього інпуту.

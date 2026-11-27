@@ -26,6 +26,8 @@ pub enum Cmd {
     CancelPair,
     Forget(Addr),
     Disconnect(usize),
+    /// як Windows бачить геймпади: DualSense або Xbox 360
+    SetMode(crate::xbox::Persona),
 }
 
 #[derive(Clone, PartialEq)]
@@ -228,6 +230,10 @@ pub struct Settings {
     pub pc_chord: String,
     /// швидкість курсора (1.0 — звичайна)
     pub pc_speed: f32,
+    /// як Windows бачить геймпади: "dualsense" | "xbox360"
+    pub controller_mode: String,
+    /// попереджати про низький заряд (20 % і 10 %)
+    pub battery_alerts: bool,
 }
 
 impl Default for Settings {
@@ -242,6 +248,8 @@ impl Default for Settings {
             pc_control: true,
             pc_chord: crate::pcmode::DEFAULT_CHORD.into(),
             pc_speed: 1.0,
+            controller_mode: "dualsense".into(),
+            battery_alerts: true,
         }
     }
 }
@@ -1054,6 +1062,29 @@ impl App {
                 let mut s = self.sh.settings.lock().clone();
                 let before = s.clone();
 
+                section(ui, "CONTROLLER");
+                ui.horizontal(|ui| {
+                    ui.label("Windows sees");
+                    let mut m: &str = if s.controller_mode == "xbox360" { "xbox360" } else { "dualsense" };
+                    segmented(ui, &mut m, &[("dualsense", "DualSense"), ("xbox360", "Xbox 360")]);
+                    s.controller_mode = m.to_string();
+                });
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(if s.controller_mode == "xbox360" {
+                            "For games without PlayStation controller support: works everywhere through XInput. Rumble only — no adaptive triggers, HD haptics, speaker or mic."
+                        } else {
+                            "Full DualSense: adaptive triggers, HD haptics, speaker, headphones and mic. Use it for games that support the DualSense (and for Steam Input)."
+                        })
+                        .size(12.0)
+                        .color(FAINT),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(6.0);
+                ui.checkbox(&mut s.battery_alerts, "Warn when the battery is low")
+                    .on_hover_text("At 20% and 10%: a Windows notification and short clicks in the controller.");
+
                 section(ui, "HAPTICS");
                 ui.horizontal(|ui| {
                     ui.label("Strength");
@@ -1227,6 +1258,9 @@ impl App {
                     });
                 }
 
+                if s.controller_mode != before.controller_mode {
+                    self.cmd(Cmd::SetMode(crate::xbox::Persona::from_setting(&s.controller_mode)));
+                }
                 if s != before {
                     if let Some(bs) = self.sh.bridges.get() {
                         for b in bs {
