@@ -127,6 +127,9 @@ pub async fn run(args: Args) -> Result<()> {
         *b.haptic_lpf.lock() = args.haptic_lpf;
         b.jitter.store(args.jitter, std::sync::atomic::Ordering::Relaxed);
         b.single.store(args.single, std::sync::atomic::Ordering::Relaxed);
+        if args.adaptive {
+            b.set_adaptive(true);
+        }
         b.no_speaker.store(args.no_speaker, std::sync::atomic::Ordering::Relaxed);
         b.set_send_mode(&args.send);
         b.quiet_floor.store(args.quiet_floor, std::sync::atomic::Ordering::Relaxed);
@@ -997,6 +1000,7 @@ impl Ctx {
         let mut qos: Option<u32> = None;
         let mut single: Option<bool> = None;
         let mut spk: Option<String> = None;
+        let mut adaptive = false;
         for kv in t.split_whitespace() {
             match kv.split_once('=') {
                 Some(("buffer", v)) => buf = v.parse::<u8>().ok(),
@@ -1004,6 +1008,7 @@ impl Ctx {
                 Some(("send", v)) => ready = Some(v.to_string()),
                 Some(("single", v)) => single = Some(v == "1" || v == "on"),
                 Some(("spk", v)) => spk = Some(v.to_string()),
+                Some(("adaptive", v)) => adaptive = v == "1" || v == "on",
                 Some(("qos", v)) => qos = if v == "off" { Some(0) } else { v.parse().ok() },
                 _ => {}
             }
@@ -1012,6 +1017,8 @@ impl Ctx {
         let j = jit.unwrap_or(2).clamp(1, 6);
         let send = ready.unwrap_or_else(|| "timer".into());
         for sl in &self.slots {
+            // тестовий профіль задає буфер і кадри вручну; adaptive=1 повертає авто
+            sl.bridge.set_adaptive(false);
             sl.bridge.set_profile(b.clamp(8, 128), j);
             sl.bridge.set_send_mode(&send);
         }
@@ -1034,6 +1041,12 @@ impl Ctx {
                 sl.bridge.set_single(on);
             }
             info!("  пакети: {}", if on { "по 1 кадру (0x36, 94/с)" } else { "по 2 кадри (0x39, 47/с)" });
+        }
+        if adaptive {
+            for sl in &self.slots {
+                sl.bridge.set_adaptive(true);
+            }
+            info!("  затримка: адаптивна (40×1 / 64×2 за навантаженням)");
         }
         if let Some(q) = qos {
             for sl in &self.slots {

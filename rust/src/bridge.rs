@@ -18,6 +18,11 @@ use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, Notify};
 
 pub const FEATURES_AT_START: [u8; 4] = [0x05, 0x09, 0x20, 0x22];
+/// Адаптивна затримка (налаштування Latency = Auto): поки радіо везе лише хаптику — буфер 40
+/// і 1 кадр на пакет (затримка як по кабелю за заміром --haptics-ab); коли грає динамік або
+/// працює мікрофон геймпада — 64 і 2 кадри (під таким навантаженням лише це без пропусків).
+pub const ADAPTIVE_FAST: (u8, bool) = (40, true);
+pub const ADAPTIVE_SAFE: (u8, bool) = (64, false);
 /// SET_REPORT feature від гри/програм контролеру не пересилаємо: так DualSense перепаровують,
 /// пишуть його флеш і налаштування, а частина з них (напр. 0x08) по BT ще й рве зв'язок.
 /// Виняток — тестові команди 0x80 з цього списку (device, action): лише читання й тестовий
@@ -267,6 +272,8 @@ pub struct Bridge {
     pub spk_auto: std::sync::atomic::AtomicBool,
     /// Один кадр на пакет (кожні 10.67 мс) замість двох (кожні 21.33 мс)
     pub single: std::sync::atomic::AtomicBool,
+    /// адаптивна затримка: буфер і кадри на пакет — за навантаженням радіо (ADAPTIVE_*)
+    adaptive: std::sync::atomic::AtomicBool,
     /// режим керування ПК (мишка з геймпада)
     pub pc: Mutex<crate::pcmode::PcState>,
     /// номер гравця для повідомлень (1, 2…)
@@ -352,6 +359,7 @@ impl Bridge {
             quiet_floor: std::sync::atomic::AtomicBool::new(false),
             spk_auto: std::sync::atomic::AtomicBool::new(true),
             single: std::sync::atomic::AtomicBool::new(false),
+            adaptive: std::sync::atomic::AtomicBool::new(false),
             pc: Mutex::new(Default::default()),
             player: std::sync::atomic::AtomicU8::new(1),
             persona: std::sync::atomic::AtomicU8::new(0),
@@ -1248,6 +1256,22 @@ impl Bridge {
         let mut au = self.au.lock();
         let au = &mut *au;
         use std::sync::atomic::Ordering::Relaxed;
+        if self.adaptive.load(Relaxed) {
+            // розклад відправки не скидаємо: lock_gate сам підлаштує фазу під новий крок
+            let busy = self.radio_busy(au);
+            let (buf, single) = if busy { ADAPTIVE_SAFE } else { ADAPTIVE_FAST };
+            if self.single.load(Relaxed) != single || self.buf.load(Relaxed) != buf {
+                self.single.store(single, Relaxed);
+                self.buf.store(buf, Relaxed);
+                self.stats.inc("adaptive_switch");
+                if self.stats.get("adaptive_switch") <= 30 {
+                    info!(
+                        "  хаптика: {}",
+                        if busy { "грає динамік / мікрофон — буфер 64, 2 кадри на пакет (надійно)" } else { "лише хаптика — буфер 40, 1 кадр на пакет (як по кабелю)" }
+                    );
+                }
+            }
+        }
         let single = self.single.load(Relaxed);
         let per_pkt = if single { 1 } else { 2 };
         // тест з UI, коли гра/Windows звук не шле: подаємо його блоками самі
@@ -1418,6 +1442,30 @@ impl Bridge {
             );
         }
         true
+    }
+
+    /// Радіо зайняте не лише хаптикою: іде звук на динамік або працює мікрофон геймпада.
+    fn radio_busy(&self, au: &Audio) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let speaker = (au.stream_on || au.test_spk)
+            && au.enc.is_some()
+            && !self.no_speaker.load(Relaxed)
+            && (au.spk_on || au.test_spk || !self.spk_auto.load(Relaxed));
+        speaker || self.mic_active()
+    }
+
+    /// Увімкнути/вимкнути адаптивну затримку. Вимкнено — далі діє set_profile / set_single.
+    pub fn set_adaptive(&self, on: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.adaptive.store(on, Relaxed);
+        if on {
+            self.buf.store(ADAPTIVE_FAST.0, Relaxed);
+            self.single.store(ADAPTIVE_FAST.1, Relaxed);
+        }
+    }
+
+    pub fn adaptive(&self) -> bool {
+        self.adaptive.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Режим відправки: "timer" | "ready" | "lock".

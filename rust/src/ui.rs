@@ -201,7 +201,11 @@ pub fn apply_settings(s: Settings) {
             b.quiet_floor.store(s.quiet_haptics, std::sync::atomic::Ordering::Relaxed);
             *b.resample.lock() = s.haptic_resample();
             if s.latency != before.latency {
-                b.set_profile(s.controller_buffer(), 2);
+                b.set_adaptive(s.adaptive());
+                if !s.adaptive() {
+                    b.set_single(false);
+                    b.set_profile(s.controller_buffer(), 2);
+                }
             }
         }
     }
@@ -266,7 +270,8 @@ pub struct Settings {
     pub speaker: bool,
     /// згорнуте вікно ховати в трей
     pub minimize_to_tray: bool,
-    /// буфер геймпада: "low" (48) | "balanced" (56) | "reliable" (64)
+    /// затримка: "adaptive" (40×1, коли радіо везе лише хаптику; 64×2 — коли й звук/мікрофон)
+    /// | "reliable" (64×2 завжди) | старі "low" (48) / "balanced" (56)
     pub latency: String,
     /// найтихіші події, що в 8 бітах зникли б, слати з силою 1 з 127
     pub quiet_haptics: bool,
@@ -296,7 +301,7 @@ impl Default for Settings {
             haptics_gain: 1.0,
             speaker: true,
             minimize_to_tray: true,
-            latency: "reliable".into(),
+            latency: "adaptive".into(),
             quiet_haptics: false,
             speaker_auto: true,
             pc_control: true,
@@ -318,6 +323,10 @@ impl Settings {
     /// Перетворення хаптики 48→3 кГц за налаштуванням.
     pub fn haptic_resample(&self) -> crate::bridge::HapticResample {
         if self.haptics_character == "smooth" { crate::bridge::HapticResample::Fir } else { crate::bridge::HapticResample::Point }
+    }
+
+    pub fn adaptive(&self) -> bool {
+        self.latency == "adaptive"
     }
 
     pub fn controller_buffer(&self) -> u8 {

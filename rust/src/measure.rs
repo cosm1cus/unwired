@@ -1007,6 +1007,13 @@ const AB_PROFILES: [(&str, &str); 10] = [
 ];
 
 /// Друга серія (--haptics-ab single): 1 кадр на пакет під навантаженням динаміком.
+const AB_ADAPTIVE: [(&str, &str); 4] = [
+    ("Auto (адаптивно)", "buffer=64 jitter=2 send=lock single=0 spk=auto adaptive=1"),
+    ("Auto +динамік", "buffer=64 jitter=2 send=lock single=0 spk=always adaptive=1"),
+    ("Reliable 64 x2", "buffer=64 jitter=2 send=lock single=0 spk=auto"),
+    ("Reliable +динамік", "buffer=64 jitter=2 send=lock single=0 spk=always"),
+];
+
 const AB_SINGLE: [(&str, &str); 9] = [
     ("40 x1", "buffer=40 jitter=2 send=lock single=1 spk=auto"),
     ("48 x1", "buffer=48 jitter=2 send=lock single=1 spk=auto"),
@@ -1024,7 +1031,11 @@ const AB_SINGLE: [(&str, &str); 9] = [
 /// Запуск: ds5-bridge.exe --haptics-ab   (міст працює, геймпад лежить нерухомо).
 /// `set` = "single" — друга серія (1 кадр на пакет під навантаженням).
 pub fn haptics_ab(set: &str) -> Result<()> {
-    let profiles: &[(&str, &str)] = if set == "single" { &AB_SINGLE } else { &AB_PROFILES };
+    let profiles: &[(&str, &str)] = match set {
+        "single" => &AB_SINGLE,
+        "adaptive" => &AB_ADAPTIVE,
+        _ => &AB_PROFILES,
+    };
     println!("A/B профілів хаптики (~{} хв). Геймпад лежить нерухомо, не торкайтесь.\n", profiles.len() * 30 / 60 + 1);
     let (_, s0) = bridge_stats()?;
     println!("  Геймпад P{} {}", s0["slot"], s0["addr"].as_str().unwrap_or(""));
@@ -1128,7 +1139,10 @@ pub fn haptics_ab(set: &str) -> Result<()> {
     let _ = imu.finish();
     // повернути налаштування користувача
     let spk = if !settings.speaker { "off" } else if settings.speaker_auto { "auto" } else { "always" };
-    std::fs::write(&prof, format!("buffer={} jitter=2 send=lock single=0 spk={spk}\n", settings.controller_buffer()))?;
+    std::fs::write(
+        &prof,
+        format!("buffer={} jitter=2 send=lock single=0 spk={spk} adaptive={}\n", settings.controller_buffer(), settings.adaptive() as u8),
+    )?;
     std::thread::sleep(Duration::from_secs(2));
     let _ = std::fs::remove_file(&prof);
     let mut t = format!("DS5 Bridge — A/B профілів хаптики {}\nГеймпад: P{} {}\n\n", stamp(), s0["slot"], s0["addr"].as_str().unwrap_or(""));

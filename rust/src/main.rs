@@ -109,6 +109,8 @@ struct Args {
     resample: bridge::HapticResample,
     /// --haptics задано явно (тоді налаштування з вікна не перекривають)
     resample_set: bool,
+    /// адаптивна затримка (налаштування Latency = Auto); вимикається --audio-buffer / --single
+    adaptive: bool,
     haptic_lpf: Option<bool>,
     jitter: usize,
     single: bool,
@@ -173,6 +175,7 @@ fn parse_args() -> Result<Args> {
         no_speaker: false,
         resample: bridge::HapticResample::Point,
         resample_set: false,
+        adaptive: false,
         haptic_lpf: None,
         jitter: 2,
         single: false,
@@ -424,6 +427,7 @@ fn main() {
         let st = ui::Settings::load();
         if !args.buffer_set {
             args.audio_buffer = st.controller_buffer();
+            args.adaptive = st.adaptive() && !args.single;
         }
         args.quiet_floor = st.quiet_haptics;
         args.spk_auto = st.speaker_auto;
