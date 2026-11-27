@@ -24,6 +24,7 @@ mod opus;
 #[cfg(windows)]
 mod tray;
 mod ui;
+mod app;
 mod usbip;
 mod xbox;
 mod dsu;
@@ -334,7 +335,9 @@ fn main() {
     }
     if argv.len() >= 2 && argv[1] == "--ui-demo" {
         ui::demo(argv.get(2).map(|s| s.as_str()).unwrap_or(""));
-        let _ = ui::run(false);
+        if let Err(e) = app::run(false, || {}) {
+            message_box(&format!("Could not open the window: {e}"));
+        }
         return;
     }
     #[cfg(windows)]
@@ -489,7 +492,7 @@ fn main() {
         // міст — у фоні, вікно — у головному потоці
         let minimized = args.minimized;
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
-        let bridge = std::thread::Builder::new()
+        let _bridge = std::thread::Builder::new()
             .name("bridge".into())
             .spawn(move || {
                 if let Err(e) = rt.block_on(multi::run(args)) {
@@ -504,18 +507,21 @@ fn main() {
                 let _ = done_tx.send(());
             })
             .unwrap();
-        if let Err(e) = ui::run(minimized) {
+        // вікно закрили — зупиняємо міст (відключити геймпади, прибрати віртуальні пристрої)
+        let done_rx = Arc::new(Mutex::new(done_rx));
+        let shutdown = move || {
+            if let Some(sh) = ui::shared() {
+                let _ = sh.stop.send(true);
+            }
+            let _ = done_rx.lock().recv_timeout(Duration::from_secs(8));
+            std::thread::sleep(Duration::from_millis(200)); // дописати лог
+        };
+        let stop_now = shutdown.clone();
+        if let Err(e) = app::run(minimized, shutdown) {
             warn!("!! вікно: {e}");
             message_box(&format!("Could not open the window: {e}"));
+            stop_now();
         }
-        // вікно закрили — зупиняємо міст (відключити геймпади, прибрати віртуальні пристрої)
-        if let Some(sh) = ui::shared() {
-            let _ = sh.stop.send(true);
-        }
-        if done_rx.recv_timeout(Duration::from_secs(8)).is_ok() {
-            let _ = bridge.join();
-        }
-        std::thread::sleep(Duration::from_millis(200)); // дописати лог
         std::process::exit(0);
     }
     let r = rt.block_on(async move {

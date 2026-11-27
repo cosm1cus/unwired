@@ -70,12 +70,18 @@ impl Calib {
         (raw as f32 - bias) * sens
     }
 
-    /// (accel у g, gyro у °/с) у системі DSU з USB-інпуту DualSense (байти 16..27).
-    pub fn motion(&self, d: &[u8]) -> ([f32; 3], [f32; 3]) {
+    /// (gyro у °/с, accel у g) в осях самого DualSense (як у SDL) з USB-інпуту (байти 16..27).
+    pub fn calibrated(&self, d: &[u8]) -> ([f32; 3], [f32; 3]) {
         let r = |i: usize| i16::from_le_bytes([d[i], d[i + 1]]);
-        let gyro_dps = |k: usize| self.apply(k, r(16 + k * 2)) / GYRO_RES_PER_DEGREE;
-        let accel_g = |k: usize| self.apply(3 + k, r(22 + k * 2)) / ACCEL_RES_PER_G;
-        ([-accel_g(0), -accel_g(1), -accel_g(2)], [gyro_dps(0), -gyro_dps(1), -gyro_dps(2)])
+        let gyro = |k: usize| self.apply(k, r(16 + k * 2)) / GYRO_RES_PER_DEGREE;
+        let accel = |k: usize| self.apply(3 + k, r(22 + k * 2)) / ACCEL_RES_PER_G;
+        ([gyro(0), gyro(1), gyro(2)], [accel(0), accel(1), accel(2)])
+    }
+
+    /// (accel у g, gyro у °/с) у системі DSU.
+    pub fn motion(&self, d: &[u8]) -> ([f32; 3], [f32; 3]) {
+        let (g, a) = self.calibrated(d);
+        ([-a[0], -a[1], -a[2]], [g[0], -g[1], -g[2]])
     }
 }
 
