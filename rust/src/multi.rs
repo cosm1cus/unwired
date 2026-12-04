@@ -160,6 +160,7 @@ pub async fn run(args: Args) -> Result<()> {
     let (persona, mode_by) = mode_for(&start_settings);
     for sl in &slots {
         sl.bridge.set_persona(persona);
+        sl.bridge.ps_off.store(start_settings.ps_triple_off, std::sync::atomic::Ordering::Relaxed);
     }
     match &mode_by {
         Some(exe) => info!("Режим: Windows бачить геймпади як {} (профіль: запущено {exe})", persona.name()),

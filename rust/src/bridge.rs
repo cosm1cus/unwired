@@ -276,6 +276,9 @@ pub struct Bridge {
     adaptive: std::sync::atomic::AtomicBool,
     /// режим керування ПК (мишка з геймпада)
     pub pc: Mutex<crate::pcmode::PcState>,
+    /// PS ×3 — вимкнути геймпад (налаштування «Turn off with PS × 3»)
+    pub ps_off: std::sync::atomic::AtomicBool,
+    triple: Mutex<crate::pcmode::TripleTap>,
     /// номер гравця для повідомлень (1, 2…)
     pub player: std::sync::atomic::AtomicU8,
     /// як Windows бачить цей геймпад (xbox::Persona); міняється лише між USB-сесіями
@@ -361,6 +364,8 @@ impl Bridge {
             single: std::sync::atomic::AtomicBool::new(false),
             adaptive: std::sync::atomic::AtomicBool::new(false),
             pc: Mutex::new(Default::default()),
+            ps_off: std::sync::atomic::AtomicBool::new(true),
+            triple: Mutex::new(Default::default()),
             player: std::sync::atomic::AtomicU8::new(1),
             persona: std::sync::atomic::AtomicU8::new(0),
             t0: Instant::now(),
@@ -483,6 +488,9 @@ impl Bridge {
             st.input_t = Instant::now();
             st.fresh = true;
         }
+        if self.ps_off.load(std::sync::atomic::Ordering::Relaxed) && self.triple.lock().feed(&input, Instant::now()) {
+            self.power_off_by_gesture();
+        }
         let toggled = self.pc.lock().process(&input);
         if let Some(on) = toggled {
             let p = self.player.load(std::sync::atomic::Ordering::Relaxed);
@@ -498,6 +506,19 @@ impl Bridge {
             self.play_test(TestSignal::Ticks(if on { 2 } else { 1 }));
         }
         self.input_notify.notify_one();
+    }
+
+    /// PS ×3: коротке клацання на підтвердження, потім розриваємо зв'язок — DualSense вимикається.
+    fn power_off_by_gesture(&self) {
+        let p = self.player.load(std::sync::atomic::Ordering::Relaxed);
+        info!("P{p}: PS ×3 — вимикаю геймпад");
+        crate::ui::event(crate::ui::Kind::Info, format!("P{p}: PS pressed 3 times — turning the controller off."));
+        self.play_test(TestSignal::Ticks(1));
+        let (Some((h, hd)), Ok(rt)) = (self.link(), tokio::runtime::Handle::try_current()) else { return };
+        rt.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(250)).await; // щоб клацання встигло
+            h.disconnect(hd, 0x13).await;
+        });
     }
 
     /// Найсвіжіший інпут для USB (і знімає позначку «свіжий»).

@@ -412,6 +412,54 @@ impl Events {
     fn send(self) {}
 }
 
+/// Три швидкі натискання PS (без інших кнопок) — вимкнути геймпад.
+/// Кожне натискання коротше за `MAX_HOLD`, усі три — у межах `WINDOW`; спрацьовує на відпусканні
+/// третього. Будь-яка інша кнопка разом із PS (напр. комбінація режиму ПК) скидає лічбу.
+#[derive(Default)]
+pub struct TripleTap {
+    prev: bool,
+    down_at: Option<Instant>,
+    taps: std::collections::VecDeque<Instant>,
+}
+
+impl TripleTap {
+    pub const MAX_HOLD: Duration = Duration::from_millis(400);
+    pub const WINDOW: Duration = Duration::from_millis(1200);
+
+    /// `d` — USB-інпут DualSense. true — щойно завершилось третє швидке натискання.
+    pub fn feed(&mut self, d: &[u8], now: Instant) -> bool {
+        let b = pressed(d);
+        let ps = b & BIT_PS != 0;
+        if b & !BIT_PS != 0 {
+            // разом з іншими кнопками — це не наш жест
+            self.taps.clear();
+            self.down_at = None;
+            self.prev = ps;
+            return false;
+        }
+        let mut fired = false;
+        if ps && !self.prev {
+            self.down_at = Some(now);
+        } else if !ps && self.prev {
+            match self.down_at.take() {
+                Some(t) if now.duration_since(t) <= Self::MAX_HOLD => {
+                    self.taps.push_back(now);
+                    while self.taps.front().is_some_and(|&f| now.duration_since(f) > Self::WINDOW) {
+                        self.taps.pop_front();
+                    }
+                    if self.taps.len() >= 3 {
+                        self.taps.clear();
+                        fired = true;
+                    }
+                }
+                _ => self.taps.clear(), // довге утримання — не «натискання»
+            }
+        }
+        self.prev = ps;
+        fired
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -421,6 +469,46 @@ mod tests {
         d[0] = 0x01;
         d[8] = 0x08; // хрестовина в спокої
         d
+    }
+
+    /// Подати послідовність (мс від старту, PS натиснуто?, інші кнопки?) — скільки разів спрацювало.
+    fn taps(seq: &[(u64, bool, bool)]) -> usize {
+        let t0 = Instant::now();
+        let mut t = TripleTap::default();
+        seq.iter()
+            .filter(|&&(ms, ps, other)| {
+                let mut d = idle();
+                if ps {
+                    d[10] = 0x01;
+                }
+                if other {
+                    d[9] = 0x04; // L2
+                }
+                t.feed(&d, t0 + Duration::from_millis(ms))
+            })
+            .count()
+    }
+
+    #[test]
+    fn three_quick_ps_taps_fire_once() {
+        let q = [(0, true, false), (100, false, false), (250, true, false), (350, false, false), (500, true, false), (600, false, false)];
+        assert_eq!(taps(&q), 1);
+        // четверте одразу після — новий відлік, не спрацьовує
+        let mut more = q.to_vec();
+        more.extend([(750, true, false), (850, false, false)]);
+        assert_eq!(taps(&more), 1);
+    }
+
+    #[test]
+    fn slow_or_long_or_chord_presses_do_not_fire() {
+        // повільно: між першим і третім > 1.2 с
+        assert_eq!(taps(&[(0, true, false), (100, false, false), (700, true, false), (800, false, false), (1400, true, false), (1500, false, false)]), 0);
+        // друге натискання довге (утримання)
+        assert_eq!(taps(&[(0, true, false), (100, false, false), (200, true, false), (900, false, false), (1000, true, false), (1100, false, false)]), 0);
+        // PS разом з L2 (комбінація режиму ПК)
+        assert_eq!(taps(&[(0, true, false), (100, false, false), (200, true, true), (300, false, false), (400, true, false), (500, false, false)]), 0);
+        // лише два натискання
+        assert_eq!(taps(&[(0, true, false), (100, false, false), (200, true, false), (300, false, false)]), 0);
     }
 
     #[test]

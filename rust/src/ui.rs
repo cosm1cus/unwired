@@ -199,6 +199,7 @@ pub fn apply_settings(s: Settings) {
             b.no_speaker.store(!s.speaker, std::sync::atomic::Ordering::Relaxed);
             b.spk_auto.store(s.speaker_auto, std::sync::atomic::Ordering::Relaxed);
             b.quiet_floor.store(s.quiet_haptics, std::sync::atomic::Ordering::Relaxed);
+            b.ps_off.store(s.ps_triple_off, std::sync::atomic::Ordering::Relaxed);
             *b.resample.lock() = s.haptic_resample();
             if s.latency != before.latency {
                 b.set_adaptive(s.adaptive());
@@ -287,6 +288,8 @@ pub struct Settings {
     pub controller_mode: String,
     /// попереджати про низький заряд (20 % і 10 %)
     pub battery_alerts: bool,
+    /// три швидкі натискання PS вимикають геймпад
+    pub ps_triple_off: bool,
     /// профілі ігор: запущено exe → свій режим
     pub profiles: Vec<crate::procs::GameProfile>,
     /// DSU-сервер руху для емуляторів (UDP 26760)
@@ -309,6 +312,7 @@ impl Default for Settings {
             pc_speed: 1.0,
             controller_mode: "dualsense".into(),
             battery_alerts: true,
+            ps_triple_off: true,
             profiles: Vec::new(),
             dsu_server: false,
             haptics_character: "authentic".into(),

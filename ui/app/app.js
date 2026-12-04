@@ -285,6 +285,7 @@ function buildSettings() {
     ${setRow('bat', 'Low battery warning', 'At 20% and 10%: a Windows notification and short clicks in the controller (notifications are hidden in full-screen games).', tog('battery_alerts'))}
   </div>
   <div class="group" id="g-system"><div class="section-title">System</div>
+    ${setRow('pad', 'Turn off with PS × 3', 'Press the PS button three times quickly to switch the controller off. The game sees the presses too, so the Steam overlay may flash.', tog('ps_triple_off'))}
     ${setRow('boot', 'Start with Windows', 'Starts minimized to the tray when you sign in.', '<button class="toggle" id="autostart" role="switch"></button>')}
     ${setRow('tray', 'Minimize to tray', 'The minimize button hides the window to the notification area. Closing the window quits.', tog('minimize_to_tray'))}
     ${setRow('shield', 'Administrator rights', '<span id="adminHint"></span>', '<span class="chip" id="adminChip"></span>')}
@@ -440,7 +441,7 @@ function demoApi() {
       { addr: null, connected: false, since_secs: null, usb_port: null, detach_secs: null, rate_in: 0, lat_in: null, lat_audio: null, stalls: 0, mic: false, audio: false, speaker: false, has_opus: true },
     ],
     paired: ['AA:BB:CC:00:11:22', 'AA:BB:CC:00:33:44'], mode: { name: 'DualSense', by: null },
-    settings: { haptics_gain: 1, speaker: true, minimize_to_tray: true, latency: 'adaptive', quiet_haptics: false, speaker_auto: true, pc_control: true, pc_chord: 'PS + L2 + R2', pc_speed: 0.7, controller_mode: 'dualsense', battery_alerts: true, profiles: [{ exe: 'eldenring.exe', mode: 'xbox360' }, { exe: 'cemu.exe', mode: 'dualsense' }], dsu_server: false, haptics_character: 'authentic' },
+    settings: { haptics_gain: 1, speaker: true, minimize_to_tray: true, latency: 'adaptive', quiet_haptics: false, speaker_auto: true, pc_control: true, pc_chord: 'PS + L2 + R2', pc_speed: 0.7, controller_mode: 'dualsense', battery_alerts: true, profiles: [{ exe: 'eldenring.exe', mode: 'xbox360' }, { exe: 'cemu.exe', mode: 'dualsense' }], dsu_server: false, haptics_character: 'authentic', ps_triple_off: true },
     events: [{ time: '02:43:15', kind: 'good', text: 'P1: controller AA:BB:CC:00:11:22 connected.' }, { time: '02:43:16', kind: 'good', text: 'P1: Windows sees the controller as a wired DualSense (USB port 1).' }, { time: '02:58:40', kind: 'info', text: 'P2: controller out of range or link lost — waiting for it to come back.' }],
     player_rgb: [[0, 0, 255], [255, 0, 0], [0, 255, 0], [255, 0, 255]],
   };
