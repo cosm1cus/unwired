@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Unwired — third-party licenses</title>
+<style>
+  body { font: 14px/1.5 "Segoe UI", sans-serif; max-width: 960px; margin: 2em auto; padding: 0 1em; color: #1b1f24; }
+  pre { white-space: pre-wrap; background: #f4f5f7; padding: 1em; border-radius: 6px; font-size: 12px; }
+  li { margin: .15em 0; }
+</style>
+</head>
+<body>
+<h1>Third-party licenses</h1>
+<p>Unwired is MIT-licensed and includes the Rust crates listed below. It also links
+<b>libopus</b> statically; its BSD license is in <code>licenses\libopus-COPYING.txt</code>.</p>
+<h2>Overview</h2>
+<ul>
+{{#each overview}}
+  <li><a href="#{{id}}">{{name}}</a> ({{count}})</li>
+{{/each}}
+</ul>
+{{#each licenses}}
+<h2 id="{{id}}">{{name}}</h2>
+<p>Used by:</p>
+<ul>
+{{#each used_by}}
+  <li><a href="{{#if crate.repository}}{{crate.repository}}{{else}}https://crates.io/crates/{{crate.name}}{{/if}}">{{crate.name}} {{crate.version}}</a></li>
+{{/each}}
+</ul>
+<pre>{{text}}</pre>
+{{/each}}
+</body>
+</html>

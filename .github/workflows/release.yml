@@ -1,0 +1,76 @@
+name: Release
+
+# Тег v* → зібрати exe, скласти портативний zip і опублікувати реліз.
+# Ручний запуск (workflow_dispatch) лише збирає zip як артефакт — для перевірки.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+
+      - name: Version
+        id: ver
+        run: |
+          $v = (Select-String -Path rust/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$v") {
+            throw "Tag $env:GITHUB_REF_NAME doesn't match Cargo.toml version $v"
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Test and build
+        working-directory: rust
+        run: |
+          cargo test --release --locked
+          cargo build --release --locked
+
+      - name: Third-party licenses
+        working-directory: rust
+        run: cargo about generate --locked --fail about.hbs -o ../THIRD-PARTY-NOTICES.html
+
+      - name: Pack
+        id: pack
+        run: |
+          $name = "unwired-${{ steps.ver.outputs.version }}-win-x64"
+          $dir = "dist/$name"
+          New-Item -ItemType Directory -Force "$dir/scripts", "$dir/dev", "$dir/licenses" | Out-Null
+          Copy-Item rust/target/release/unwired.exe, README.md, LICENSE, THIRD-PARTY-NOTICES.html, `
+                    setup.bat, run_bridge.bat, pair.bat, autostart_on.bat, autostart_off.bat $dir
+          Copy-Item scripts/*.ps1 "$dir/scripts"
+          Copy-Item dev/* "$dir/dev"
+          Copy-Item rust/licenses/* "$dir/licenses"
+          Compress-Archive -Path "$dir/*" -DestinationPath "dist/$name.zip"
+          $hash = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.zip" | Set-Content -Encoding ascii "dist/$name.zip.sha256"
+          "name=$name" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.pack.outputs.name }}
+          path: dist/*.zip*
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create $env:GITHUB_REF_NAME `
+            "dist/${{ steps.pack.outputs.name }}.zip" "dist/${{ steps.pack.outputs.name }}.zip.sha256" `
+            --title "Unwired ${{ steps.ver.outputs.version }}" --generate-notes

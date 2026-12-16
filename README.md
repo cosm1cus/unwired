@@ -60,8 +60,10 @@ everything they would send over USB; Unwired carries it to the controller over t
 
 ## Install
 
-There are no prebuilt releases yet, so build it (see [Develop](#develop)) and put `unwired.exe` in the
-project folder. Then:
+Download `unwired-<version>-win-x64.zip` from [Releases](https://github.com/cosm1cus/unwired/releases/latest)
+and unpack it to a folder of your own, for example `C:\Unwired` (not inside Program Files: pairing keys,
+settings and logs are kept next to the exe). The exe isn't code-signed yet, so Windows SmartScreen may warn
+the first time: More info → Run anyway. Then:
 
 1. Run `setup.bat`. It checks the dongle and usbip-win2 and downloads the installers to `tools\`
    (Zadig and usbip-win2 from their official GitHub releases).
