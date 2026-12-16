@@ -221,7 +221,7 @@ impl Tracer {
 static GLOBAL: OnceLock<(Tracer, Instant)> = OnceLock::new();
 
 pub fn start_global(path: &Path) {
-    match Tracer::create(path, "DS5 Bridge: що гра шле віртуальному DualSense (Bluetooth через міст)") {
+    match Tracer::create(path, "Unwired: що гра шле віртуальному DualSense (Bluetooth через міст)") {
         Ok(t) => {
             let _ = GLOBAL.set((t, Instant::now()));
             log::info!("Трасування гри → {}", path.display());

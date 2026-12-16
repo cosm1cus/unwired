@@ -813,25 +813,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ds5-bridge"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "audiopus_sys",
- "cpal",
- "hidapi",
- "log",
- "nusb",
- "parking_lot",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tokio",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "dtoa"
 version = "1.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4155,6 +4136,25 @@ name = "unicode-segmentation"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
+
+[[package]]
+name = "unwired"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "audiopus_sys",
+ "cpal",
+ "hidapi",
+ "log",
+ "nusb",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tokio",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "url"

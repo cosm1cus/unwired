@@ -1,4 +1,4 @@
-"""Генерує icons/icon.ico та icons/icon.png (логотип DS5 Bridge) без сторонніх бібліотек.
+"""Генерує icons/icon.ico та icons/icon.png (логотип Unwired) без сторонніх бібліотек.
 
 python icons/make_icon.py   (запускати з теки rust/)
 Малюнок: синій скруглений квадрат, біле кільце й крапка (як іконка у вікні).

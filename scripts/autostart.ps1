@@ -3,7 +3,7 @@
 param([switch]$NoAutostart)
 $ErrorActionPreference = 'Stop'
 $dir  = Split-Path -Parent $PSScriptRoot
-$exe  = Join-Path $dir 'ds5-bridge.exe'
+$exe  = Join-Path $dir 'unwired.exe'
 New-Item -ItemType Directory -Force -Path (Join-Path $dir 'logs') | Out-Null
 $log  = Join-Path $dir 'logs\autostart_log.txt'
 [IO.File]::WriteAllText($log, "")
@@ -13,8 +13,8 @@ try {
   # The tasks run a protected copy in Program Files, not $exe: the bridge folder is writable
   # without admin rights, so swapping $exe there would give silent admin through the task.
   # home.txt next to the copy tells it where data\ and logs\ are (see rust\src\elevate.rs).
-  $secureDir = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'DS5 Bridge'
-  $secureExe = Join-Path $secureDir 'ds5-bridge.exe'
+  $secureDir = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Unwired'
+  $secureExe = Join-Path $secureDir 'unwired.exe'
   New-Item -ItemType Directory -Force -Path $secureDir | Out-Null
   Copy-Item -LiteralPath $exe -Destination $secureExe -Force
   [IO.File]::WriteAllText((Join-Path $secureDir 'home.txt'), $dir, (New-Object Text.UTF8Encoding $false))
@@ -23,26 +23,26 @@ try {
   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -Priority 4
   $run = New-ScheduledTaskAction -Execute $secureExe -Argument '--from-task' -WorkingDirectory $secureDir
-  Register-ScheduledTask -TaskName 'DS5 Bridge' -Action $run -Principal $principal -Settings $settings -Force | Out-Null
-  L "Task 'DS5 Bridge' created (start as administrator without a prompt)."
+  Register-ScheduledTask -TaskName 'Unwired' -Action $run -Principal $principal -Settings $settings -Force | Out-Null
+  L "Task 'Unwired' created (start as administrator without a prompt)."
   if ($NoAutostart) {
-    Unregister-ScheduledTask -TaskName 'DS5 Bridge Autostart' -Confirm:$false -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName 'Unwired Autostart' -Confirm:$false -ErrorAction SilentlyContinue
   } else {
     $auto = New-ScheduledTaskAction -Execute $secureExe -Argument '--minimized --from-task' -WorkingDirectory $secureDir
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
     $trigger.Delay = 'PT10S'
-    Register-ScheduledTask -TaskName 'DS5 Bridge Autostart' -Action $auto -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
-    L "Task 'DS5 Bridge Autostart' created: starts minimized 10 s after $user signs in."
+    Register-ScheduledTask -TaskName 'Unwired Autostart' -Action $auto -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+    L "Task 'Unwired Autostart' created: starts minimized 10 s after $user signs in."
   }
   $ws = New-Object -ComObject WScript.Shell
   foreach ($p in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) {
-    $lnk = $ws.CreateShortcut((Join-Path $p 'DS5 Bridge.lnk'))
+    $lnk = $ws.CreateShortcut((Join-Path $p 'Unwired.lnk'))
     $lnk.TargetPath = $exe
     $lnk.WorkingDirectory = $dir
     $lnk.IconLocation = "$env:WINDIR\System32\joy.cpl,0"
-    $lnk.Description = 'DS5 Bridge'
+    $lnk.Description = 'Unwired'
     $lnk.Save()
-    L "Shortcut: $(Join-Path $p 'DS5 Bridge.lnk')"
+    L "Shortcut: $(Join-Path $p 'Unwired.lnk')"
   }
   L "SETUP_DONE"
 } catch {

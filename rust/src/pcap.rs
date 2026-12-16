@@ -194,7 +194,7 @@ pub fn usb_trace(secs: u64) -> Result<()> {
         .iter()
         .map(PathBuf::from)
         .find(|p| p.exists())
-        .context("USBPcap не встановлено (немає C:\\Program Files\\USBPcap\\USBPcapCMD.exe) — запустіть tools\\USBPcapSetup-1.5.4.0.exe і перезавантажте ПК")?;
+        .context("USBPcap не встановлено (немає C:\\Program Files\\USBPcap\\USBPcapCMD.exe) — запустіть інсталятор з https://desowin.org/usbpcap і перезавантажте ПК")?;
     let dir = trace_dir();
     std::fs::create_dir_all(&dir)?;
     let st = stamp();

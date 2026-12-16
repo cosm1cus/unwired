@@ -1,0 +1,44 @@
+name: Bug report
+description: Something doesn't work, or works differently than over a cable.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+      placeholder: |
+        Started the game, the controller connected, but the triggers have no resistance. Over a cable they do.
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Game or app
+      description: Where it happens, if it's specific to one.
+      placeholder: Ghost of Tsushima (Steam)
+  - type: input
+    id: version
+    attributes:
+      label: Unwired version
+      description: Shown at the bottom of the left bar in the window.
+      placeholder: 0.2.0
+    validations:
+      required: true
+  - type: input
+    id: dongle
+    attributes:
+      label: Bluetooth dongle
+      description: Name and VID:PID (Device Manager → Details → Hardware Ids).
+      placeholder: Barrot USB2.0-BT, 33FA:0001
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: Windows 11 24H2
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Attach or paste the relevant part of logs\bridge_log.txt. Check it doesn't contain anything you'd rather keep private.
+      render: text

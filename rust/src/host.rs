@@ -295,7 +295,7 @@ impl Host {
         }
         self.command_ok(hci::OP_SET_EVENT_MASK, &hci::EVENT_MASK).await?;
         let mut name = [0u8; 248];
-        name[..10].copy_from_slice(b"DS5 Bridge");
+        name[..7].copy_from_slice(b"Unwired");
         self.command(hci::OP_WRITE_LOCAL_NAME, &name).await?;
         self.command(hci::OP_WRITE_CLASS_OF_DEVICE, &[0, 0, 0]).await?;
         self.command(hci::OP_WRITE_SIMPLE_PAIRING_MODE, &[1]).await?;

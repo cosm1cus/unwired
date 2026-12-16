@@ -83,7 +83,7 @@ impl Registry {
 fn device_struct(busid: &str, persona: Persona) -> Vec<u8> {
     let devnum: u32 = busid.rsplit('-').next().and_then(|x| x.parse().ok()).unwrap_or(1) + 1;
     let mut v = Vec::with_capacity(312);
-    let mut path = format!("/sys/devices/ds5bridge/{busid}").into_bytes();
+    let mut path = format!("/sys/devices/unwired/{busid}").into_bytes();
     path.resize(256, 0);
     v.extend_from_slice(&path);
     let mut b = busid.as_bytes().to_vec();
@@ -696,7 +696,7 @@ mod tests {
     fn device_struct_layout() {
         let v = device_struct("1-3", Persona::DualSense);
         assert_eq!(v.len(), 312);
-        assert!(v[..256].starts_with(b"/sys/devices/ds5bridge/1-3"));
+        assert!(v[..256].starts_with(b"/sys/devices/unwired/1-3"));
         assert_eq!(&v[256..259], b"1-3");
         assert_eq!(u32::from_be_bytes(v[288..292].try_into().unwrap()), 1, "busnum");
         assert_eq!(u32::from_be_bytes(v[292..296].try_into().unwrap()), 4, "devnum = порт + 1");

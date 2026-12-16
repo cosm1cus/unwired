@@ -1,0 +1,11 @@
+name: Idea
+description: A feature, setting or dongle you'd like supported.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to do?
+      description: The task, and how you'd expect it to work.
+    validations:
+      required: true

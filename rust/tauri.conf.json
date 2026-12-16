@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "DS5 Bridge",
+  "productName": "Unwired",
   "version": "0.2.0",
-  "identifier": "app.ds5bridge",
+  "identifier": "io.github.cosm1cus.unwired",
   "build": {
     "frontendDist": "../ui/app"
   },
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "DS5 Bridge",
+        "title": "Unwired",
         "width": 1200,
         "height": 820,
         "minWidth": 980,

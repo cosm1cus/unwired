@@ -1,4 +1,4 @@
-//! DS5 Bridge — бездротовий DualSense, який Windows бачить як дротовий USB DualSense.
+//! Unwired — бездротовий DualSense, який Windows бачить як дротовий USB DualSense.
 //!
 //!   DualSense ──BT (власний стек на USB-донглі)──► міст ──USB/IP──► Windows
 
@@ -62,7 +62,7 @@ fn open_console() {
         use windows_sys::Win32::System::Console::{AllocConsole, SetConsoleOutputCP, SetConsoleTitleW};
         AllocConsole();
         SetConsoleOutputCP(65001);
-        let t: Vec<u16> = "DS5 Bridge (console)".encode_utf16().chain(std::iter::once(0)).collect();
+        let t: Vec<u16> = "Unwired (console)".encode_utf16().chain(std::iter::once(0)).collect();
         SetConsoleTitleW(t.as_ptr());
     }
 }
@@ -72,7 +72,7 @@ fn message_box(text: &str) {
     unsafe {
         use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
         let w = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-        MessageBoxW(std::ptr::null_mut(), w(text).as_ptr(), w("DS5 Bridge").as_ptr(), MB_OK | MB_ICONERROR);
+        MessageBoxW(std::ptr::null_mut(), w(text).as_ptr(), w("Unwired").as_ptr(), MB_OK | MB_ICONERROR);
     }
     #[cfg(not(windows))]
     eprintln!("{text}");
@@ -80,7 +80,7 @@ fn message_box(text: &str) {
 
 impl log::Log for Logger {
     fn enabled(&self, m: &log::Metadata) -> bool {
-        m.level() <= self.level && (m.target().starts_with("ds5_bridge") || m.level() <= log::Level::Warn)
+        m.level() <= self.level && (m.target().starts_with("unwired") || m.level() <= log::Level::Warn)
     }
     fn log(&self, r: &log::Record) {
         if !self.enabled(r.metadata()) {
@@ -133,14 +133,14 @@ enum Mode {
     BtTest,
 }
 
-const HELP: &str = "ds5-bridge — DualSense по Bluetooth як дротовий USB DualSense
+const HELP: &str = "unwired — DualSense по Bluetooth як дротовий USB DualSense
 
-  ds5-bridge.exe                  запустити міст (вікно)
-  ds5-bridge.exe --console        міст у консолі (з таблицею статистики)
-  ds5-bridge.exe --minimized      запустити вікно згорнутим (автозапуск)
-  ds5-bridge.exe --pair           сполучити новий DualSense (Create + PS до швидкого блимання)
-  ds5-bridge.exe --bt-test        лише Bluetooth: підключити контролер і показати частоту звітів
-  ds5-bridge.exe --help           усі параметри
+  unwired.exe                  запустити міст (вікно)
+  unwired.exe --console        міст у консолі (з таблицею статистики)
+  unwired.exe --minimized      запустити вікно згорнутим (автозапуск)
+  unwired.exe --pair           сполучити новий DualSense (Create + PS до швидкого блимання)
+  unwired.exe --bt-test        лише Bluetooth: підключити контролер і показати частоту звітів
+  unwired.exe --help           усі параметри
 
   --transport usb:VID:PID   донгл (за замовч. usb:33FA:0001)
   --gain X                  сила хаптики (1.0 = як по кабелю)
@@ -501,7 +501,7 @@ fn main() {
     log::set_max_level(level);
     install_panic_log();
 
-    info!("DS5 Bridge {} — {}", env!("CARGO_PKG_VERSION"), if gui { "вікно" } else { "консоль" });
+    info!("Unwired {} — {}", env!("CARGO_PKG_VERSION"), if gui { "вікно" } else { "консоль" });
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(3).enable_all().build().unwrap();
     if gui {
         // міст — у фоні, вікно — у головному потоці

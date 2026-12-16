@@ -12,14 +12,14 @@ New-Item -ItemType Directory -Force -Path $tools | Out-Null
 L "=== get_tools $(Get-Date -Format s) ==="
 
 # --- usbip-win2 ---
-$existing = "C:\Program Files\USBip\usbip.exe"
+$existing = Join-Path $env:ProgramFiles 'USBip\usbip.exe'
 if (Test-Path $existing) {
   L "[usbip-win2] already installed: $existing"
   & $existing --version 2>&1 | ForEach-Object { L "    $_" }
 } else {
   try {
     $rel = Invoke-RestMethod -UseBasicParsing "https://api.github.com/repos/vadimgrn/usbip-win2/releases/latest" `
-           -Headers @{ "User-Agent" = "ds5-bridge-setup" }
+           -Headers @{ "User-Agent" = "unwired-setup" }
     L "[usbip-win2] latest release: $($rel.tag_name) ($($rel.published_at))"
     $rel.assets | ForEach-Object { L "    asset: $($_.name)" }
     $asset = $rel.assets | Where-Object { $_.name -match 'x64.*\.exe$' -and $_.name -notmatch 'arm64' } |
@@ -30,6 +30,10 @@ if (Test-Path $existing) {
       L "    saved $dst"
       $sig = Get-AuthenticodeSignature $dst
       L "    signature: $($sig.Status) / $($sig.SignerCertificate.Subject)"
+      if ($sig.Status -ne 'Valid') {
+        Remove-Item -LiteralPath $dst -Force
+        L "    !! the installer is not validly signed - deleted. Download it by hand from https://github.com/vadimgrn/usbip-win2/releases"
+      }
     } else { L "    !! x64 installer not found in release assets" }
   } catch { L "    !! download failed: $_" }
 }

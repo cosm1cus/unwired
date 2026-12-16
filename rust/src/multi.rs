@@ -189,12 +189,12 @@ pub async fn run(args: Args) -> Result<()> {
     if usbip::serve(args.port, reg.clone()).await.is_err() {
         ui::update(|s| {
             s.fatal = Some(format!(
-                "Port {} is already in use — DS5 Bridge (or another USB/IP server) is probably already running.",
+                "Port {} is already in use — Unwired (or another USB/IP server) is probably already running.",
                 args.port
             ))
         });
         bail!(
-            "Порт {} зайнятий — схоже, міст уже запущений (шукайте вікно «DS5 Bridge» на панелі задач).",
+            "Порт {} зайнятий — схоже, міст уже запущений (шукайте вікно «Unwired» на панелі задач).",
             args.port
         );
     }
@@ -204,7 +204,7 @@ pub async fn run(args: Args) -> Result<()> {
     let usbip_exe = driver::find_usbip();
     ui::update(|s| s.usbip = Some(usbip_exe.is_some()));
     if usbip_exe.is_none() && !args.no_attach {
-        ui::update(|s| s.fatal = Some("usbip-win2 is not installed. Install it (tools\\USBip-…exe) and start DS5 Bridge again.".into()));
+        ui::update(|s| s.fatal = Some("usbip-win2 is not installed. Install it (tools\\USBip-…exe) and start Unwired again.".into()));
         bail!("usbip.exe не знайдено — встановіть usbip-win2");
     }
 
@@ -980,7 +980,7 @@ impl Ctx {
             info!("P{n}: низький заряд геймпада — {pct}%");
             ui::event(Kind::Warn, format!("P{n}: controller battery low — {pct}%. Plug it in soon."));
             #[cfg(windows)]
-            crate::tray::notify("DS5 Bridge", &format!("P{n}: controller battery low — {pct}%"));
+            crate::tray::notify("Unwired", &format!("P{n}: controller battery low — {pct}%"));
             // у грі на весь екран сповіщень Windows не видно — клацання в руках помітні завжди
             sl.bridge.play_test(bridge::TestSignal::Ticks(if state <= 10 { 3 } else { 2 }));
         }

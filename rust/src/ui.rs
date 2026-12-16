@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 
 pub const SLOTS: usize = 4;
-pub const TITLE: &str = "DS5 Bridge";
+pub const TITLE: &str = "Unwired";
 
 // ---------------------------------------------------------------------------- спільний стан
 /// Команди з вікна супервізору.
@@ -415,7 +415,7 @@ pub fn already_running() -> bool {
     use windows_sys::Win32::System::Threading::CreateMutexW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE};
     unsafe {
-        let m = CreateMutexW(std::ptr::null(), 0, wide("Local\\DS5Bridge.Instance").as_ptr());
+        let m = CreateMutexW(std::ptr::null(), 0, wide("Local\\Unwired.Instance").as_ptr());
         if !m.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
             let w = FindWindowW(std::ptr::null(), wide(TITLE).as_ptr());
             if !w.is_null() {

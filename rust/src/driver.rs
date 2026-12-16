@@ -242,7 +242,7 @@ pub fn ensure_winusb(vid: u16, pid: u16) -> DriverState {
             "The dongle uses the Windows Bluetooth driver. Run Zadig once and install WinUSB for it.".into(),
         ));
         warn!("!! Донгл тримає Bluetooth-драйвер Windows, а WinUSB-пакета від Zadig не знайдено. \
-               Запустіть один раз tools\\zadig-2.9.exe → USB2.0-BT/BARROT ({vid:04X} {pid:04X}) → WinUSB.");
+               Запустіть один раз tools\\zadig-*.exe → USB2.0-BT/BARROT ({vid:04X} {pid:04X}) → WinUSB.");
         return DriverState::Failed;
     };
     let ports: Vec<&str> = todo.iter().map(|i| i.rsplit('\\').next().unwrap_or(i)).collect();
@@ -272,7 +272,7 @@ pub fn ensure_winusb(vid: u16, pid: u16) -> DriverState {
     }
 }
 
-/// Запускає `ds5-bridge.exe --install-driver …` з правами адміністратора (вікно UAC, якщо
+/// Запускає `unwired.exe --install-driver …` з правами адміністратора (вікно UAC, якщо
 /// міст запущено без них). Ok(true) — успіх, Ok(false) — таймаут.
 #[cfg(windows)]
 fn run_elevated_install(vid: u16, pid: u16, inf: &str) -> Result<bool, String> {

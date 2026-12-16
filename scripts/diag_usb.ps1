@@ -25,25 +25,8 @@ Get-PnpDevice -PresentOnly -Class Bluetooth -ErrorAction SilentlyContinue | Wher
   L ("    {0} | {1} | {2}" -f $_.Status, $_.FriendlyName, $_.InstanceId)
 }
 
-L "`n[4] Що бачить libusb (те, що використовує міст):"
-if (Test-Path ".venv\Scripts\python.exe") {
-  $py = @'
-import usb1, libusb_package, ctypes
-ctypes.CDLL(libusb_package.get_library_path())
-with usb1.USBContext() as ctx:
-    for d in ctx.getDeviceIterator(skip_on_error=True):
-        mark = "  <-- DH8" if (d.getVendorID(), d.getProductID()) == (0x33FA, 0x0001) else ""
-        print(f"    {d.getVendorID():04X}:{d.getProductID():04X} bus {d.getBusNumber()} port {d.getPortNumberList()}{mark}")
-'@
-  $tmp = Join-Path $env:TEMP 'ds5_libusb_list.py'
-  [IO.File]::WriteAllText($tmp, $py)
-  & .\.venv\Scripts\python.exe $tmp 2>&1 | ForEach-Object { L "$_" }
-}
-
-L "`n[5] Чи не висить старий процес моста:"
-Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.CommandLine -match 'ds5_' } | ForEach-Object {
+L "`n[4] Чи не висить старий процес моста:"
+Get-CimInstance Win32_Process -Filter "Name='unwired.exe' OR Name='ds5-bridge.exe'" | ForEach-Object {
   L ("    PID {0}: {1}" -f $_.ProcessId, $_.CommandLine)
 }
-L "`n[6] Що бачить ds5_driver (автоперемикання на WinUSB):"
-if (Test-Path ".venv\Scripts\python.exe") { [Console]::OutputEncoding = [Text.Encoding]::UTF8; & .\.venv\Scripts\python.exe python\ds5_driver.py 2>&1 | ForEach-Object { L "$_" } }
 L "DIAG_DONE"

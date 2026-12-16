@@ -1,4 +1,4 @@
-﻿# DS5 Bridge - first-time setup for Windows
+﻿# Unwired - first-time setup for Windows
 # Checks the Bluetooth dongle driver (downloads Zadig if it is not WinUSB yet)
 # and usbip-win2 (downloads the installer if it is missing).
 # Everything is logged to setup_log.txt next to this script.
@@ -17,7 +17,7 @@ function Run([string]$exe, [string[]]$a) {
   return $LASTEXITCODE
 }
 
-L "=== DS5 Bridge setup $(Get-Date -Format s) ==="
+L "=== Unwired setup $(Get-Date -Format s) ==="
 L "Windows: $([Environment]::OSVersion.VersionString)"
 
 # ---------- 1. Dongle ----------
@@ -37,18 +37,23 @@ if ($needZadig) {
   L "[2/3] Downloading Zadig ..."
   try {
     $rel = Invoke-RestMethod -UseBasicParsing "https://api.github.com/repos/pbatard/libwdi/releases/latest" `
-           -Headers @{ "User-Agent" = "ds5-bridge-setup" }
+           -Headers @{ "User-Agent" = "unwired-setup" }
     $asset = $rel.assets | Where-Object { $_.name -match '^zadig-[\d.]+\.exe$' } | Select-Object -First 1
     if ($asset) {
       $dst = Join-Path $root "tools\$($asset.name)"
       Invoke-WebRequest -UseBasicParsing $asset.browser_download_url -OutFile $dst
       L "    saved $dst"
+      $sig = Get-AuthenticodeSignature $dst
+      if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Akeo') {
+        Remove-Item -LiteralPath $dst -Force
+        L "    !! Zadig is not signed by Akeo - deleted. Get it from https://zadig.akeo.ie"
+      }
     } else { L "    zadig asset not found in latest release; get it from https://zadig.akeo.ie" }
   } catch { L "    download failed: $_ ; get it from https://zadig.akeo.ie" }
 } else { L "[2/3] Zadig not needed" }
 
 # ---------- usbip-win2 ----------
-if (-not (Test-Path "C:\Program Files\USBip\usbip.exe")) {
+if (-not (Test-Path (Join-Path $env:ProgramFiles 'USBip\usbip.exe'))) {
   L "[3/3] usbip-win2 is not installed - downloading to tools\ ..."
   & (Join-Path $PSScriptRoot 'get_tools.ps1')
   L "    Install it: run tools\USBip-*-x64.exe"

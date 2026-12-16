@@ -65,7 +65,7 @@ pub fn string(idx: u8) -> Option<&'static str> {
     match idx {
         1 => Some("©Microsoft Corporation"),
         2 => Some("Controller"),
-        3 => Some("DS5BRIDGE"),
+        3 => Some("UNWIRED"),
         _ => None,
     }
 }

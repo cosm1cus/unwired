@@ -1,12 +1,12 @@
 //! Міст працює з правами адміністратора: інакше режим ПК не може клікати у вікна,
 //! запущені від адміністратора (Windows UIPI). Щоб не питати UAC щоразу, міст сам
 //! заводить у Планувальнику завдань дві задачі з «найвищими правами»:
-//!   «DS5 Bridge»            — запуск на вимогу (звичайний запуск exe її й викликає);
-//!   «DS5 Bridge Autostart»  — при вході в Windows, згорнутим (галочка в налаштуваннях).
+//!   «Unwired»            — запуск на вимогу (звичайний запуск exe її й викликає);
+//!   «Unwired Autostart»  — при вході в Windows, згорнутим (галочка в налаштуваннях).
 //!
 //! Задачі запускають не exe з папки моста (її може змінити будь-яка програма без прав
 //! адміністратора — і тихо отримати адміністратора через задачу), а захищену копію в
-//! `Program Files\DS5 Bridge\`. Поруч із копією — `home.txt` зі шляхом до папки моста
+//! `Program Files\Unwired\`. Поруч із копією — `home.txt` зі шляхом до папки моста
 //! (data\, logs\). Обидва файли може записати лише адміністратор. Якщо exe у папці моста
 //! змінився (нова збірка) або папку перенесли, задача не запускається: один раз з'являється
 //! запит UAC, і адмінський процес оновлює копію.
@@ -16,12 +16,16 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const TASK: &str = "DS5 Bridge";
-pub const TASK_AUTO: &str = "DS5 Bridge Autostart";
+pub const TASK: &str = "Unwired";
+pub const TASK_AUTO: &str = "Unwired Autostart";
 const NO_WINDOW: u32 = 0x0800_0000;
-const INSTALL_DIR: &str = "DS5 Bridge";
-const EXE_NAME: &str = "ds5-bridge.exe";
+const INSTALL_DIR: &str = "Unwired";
+const EXE_NAME: &str = "unwired.exe";
 const HOME_FILE: &str = "home.txt";
+/// Стара назва (DS5 Bridge): її задачі й копію в Program Files прибирає `migrate_legacy`.
+const LEGACY_TASK: &str = "DS5 Bridge";
+const LEGACY_TASK_AUTO: &str = "DS5 Bridge Autostart";
+const LEGACY_DIR: &str = "DS5 Bridge";
 
 /// Program Files — від системи, а не зі змінної середовища (її користувач може підмінити).
 #[cfg(windows)]
@@ -178,7 +182,7 @@ pub fn instance_running() -> bool {
     use windows_sys::Win32::System::Threading::OpenMutexW;
     const SYNCHRONIZE: u32 = 0x0010_0000;
     unsafe {
-        let m = OpenMutexW(SYNCHRONIZE, 0, wide("Local\\DS5Bridge.Instance").as_ptr());
+        let m = OpenMutexW(SYNCHRONIZE, 0, wide("Local\\Unwired.Instance").as_ptr());
         if m.is_null() {
             return false;
         }
@@ -228,7 +232,7 @@ fn write_task(name: &str, exe: &Path, args: &str, at_logon: bool) -> bool {
     let xml = format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>DS5 Bridge — run with administrator rights without a UAC prompt</Description></RegistrationInfo>
+  <RegistrationInfo><Description>Unwired — run with administrator rights without a UAC prompt</Description></RegistrationInfo>
   {trigger}
   <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
   <Settings>
@@ -254,7 +258,10 @@ fn write_task(name: &str, exe: &Path, args: &str, at_logon: bool) -> bool {
         args = xml_escape(args),
         dir = xml_escape(&dir),
     );
-    let p = std::env::temp_dir().join(format!("ds5bridge_{}.xml", if at_logon { "auto" } else { "run" }));
+    // XML кладемо поруч із захищеною копією (пише лише адміністратор), а не в %TEMP%:
+    // інакше програма без прав могла б підмінити файл між записом і /Create.
+    let dir = exe.parent().map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
+    let p = dir.join(format!("task_{}.xml", if at_logon { "auto" } else { "run" }));
     let mut bytes = vec![0xFF, 0xFE];
     for u in xml.encode_utf16() {
         bytes.extend_from_slice(&u.to_le_bytes());
@@ -284,8 +291,9 @@ pub fn ensure_tasks() {
         log::warn!("задачі не оновлено — запуск проситиме права адміністратора");
         return;
     };
+    let legacy_auto = migrate_legacy();
     // стара задача з autostart_on.bat мала тригер входу — це й був автостарт
-    let old_logon = {
+    let old_logon = legacy_auto || {
         let mut c = Command::new("schtasks.exe");
         c.args(["/Query", "/TN", TASK, "/XML"]);
         #[cfg(windows)]
@@ -305,6 +313,25 @@ pub fn ensure_tasks() {
     } else if task_exists(TASK_AUTO) {
         let _ = set_autostart(true); // перевести стару задачу на захищену копію
     }
+}
+
+/// Прибрати задачі й захищену копію під старою назвою «DS5 Bridge».
+/// true — під старою назвою був увімкнений автостарт (його треба перенести).
+fn migrate_legacy() -> bool {
+    let auto = task_exists(LEGACY_TASK_AUTO);
+    for name in [LEGACY_TASK, LEGACY_TASK_AUTO] {
+        if task_exists(name) && schtasks(&["/Delete", "/TN", name, "/F"]) {
+            log::info!("Задачу зі старою назвою «{name}» видалено");
+        }
+    }
+    let dir = program_files().join(LEGACY_DIR);
+    if dir.is_dir() {
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => log::info!("Стару захищену копію видалено: {}", dir.display()),
+            Err(e) => log::warn!("не вдалося видалити {}: {e}", dir.display()),
+        }
+    }
+    auto
 }
 
 pub fn autostart_get() -> bool {

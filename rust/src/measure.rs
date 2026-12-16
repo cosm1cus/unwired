@@ -2,9 +2,9 @@
 //! акселерометр геймпада (HID). Для кабелю й для моста шлях у Windows однаковий, тож записи
 //! можна порівнювати напряму.
 //!
-//!   ds5-bridge.exe --measure usb       геймпад по кабелю, міст вимкнено
-//!   ds5-bridge.exe --measure bt        через міст (кабель від'єднано)
-//!   ds5-bridge.exe --record-game 30    записати хаптику гри по кабелю (loopback) → logs\measure\game.wav
+//!   unwired.exe --measure usb       геймпад по кабелю, міст вимкнено
+//!   unwired.exe --measure bt        через міст (кабель від'єднано)
+//!   unwired.exe --record-game 30    записати хаптику гри по кабелю (loopback) → logs\measure\game.wav
 //!
 //! Результат: logs\measure\<мітка>\{imu.csv, play.csv, segments.csv, info.txt}
 
@@ -583,7 +583,7 @@ pub fn sweep() -> Result<()> {
 
 // ============================================================================ автотест
 //
-//   ds5-bridge.exe --suite      (міст запущений, геймпад підключений, мікрофон ПК поруч)
+//   unwired.exe --suite      (міст запущений, геймпад підключений, мікрофон ПК поруч)
 //
 // По черзі вмикає режими моста (через data\live_profile.txt), у кожному: вмикає мікрофон
 // геймпада, програє 100 тиків хаптики й дзвіночок на динамік, пише мікрофоном ПК і бере
@@ -752,7 +752,7 @@ struct PhaseResult {
 }
 
 pub fn suite() -> Result<()> {
-    println!("Автотест DS5 Bridge (~1.5 хв). Не торкайтесь геймпада, мікрофон ПК — біля геймпада.\n");
+    println!("Автотест Unwired (~1.5 хв). Не торкайтесь геймпада, мікрофон ПК — біля геймпада.\n");
     let (_, s0) = bridge_stats()?;
     println!("  Геймпад P{} {}", s0["slot"], s0["addr"].as_str().unwrap_or(""));
     let settings = crate::ui::Settings::load();
@@ -945,7 +945,7 @@ pub fn suite() -> Result<()> {
 
     // ---- звіт
     let mut t = String::new();
-    t += &format!("DS5 Bridge — автотест {}\n", stamp());
+    t += &format!("Unwired — автотест {}\n", stamp());
     t += &format!("Геймпад: P{} {}\n", s0["slot"], s0["addr"].as_str().unwrap_or(""));
     t += &format!("Буфер геймпада: {buf}; мікрофон ПК: {name_pc}\n\n");
     t += &format!("{:<34}", "");
@@ -1052,7 +1052,7 @@ const AB_SINGLE: [(&str, &str); 9] = [
 
 /// Порівняння профілів хаптики за акселерометром геймпада: для кожного — 100 тиків, затримка
 /// від Windows до вібрації (медіана, розкид, p95) і скільки тиків геймпад не відтворив.
-/// Запуск: ds5-bridge.exe --haptics-ab   (міст працює, геймпад лежить нерухомо).
+/// Запуск: unwired.exe --haptics-ab   (міст працює, геймпад лежить нерухомо).
 /// `set` = "single" — друга серія (1 кадр на пакет під навантаженням).
 pub fn haptics_ab(set: &str) -> Result<()> {
     let profiles: &[(&str, &str)] = match set {
@@ -1205,7 +1205,7 @@ pub fn haptics_ab(set: &str) -> Result<()> {
     )?;
     std::thread::sleep(Duration::from_secs(2));
     let _ = std::fs::remove_file(&prof);
-    let mut t = format!("DS5 Bridge — A/B профілів хаптики {}\nГеймпад: P{} {}\n\n", stamp(), s0["slot"], s0["addr"].as_str().unwrap_or(""));
+    let mut t = format!("Unwired — A/B профілів хаптики {}\nГеймпад: P{} {}\n\n", stamp(), s0["slot"], s0["addr"].as_str().unwrap_or(""));
     t += &format!(
         "{:<18}{:>9}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>10}{:>8}{:>8}{:>8}\n",
         "профіль", "медіана", "розкид", "p95", "зникло", "без фр.", "викин.", "запізн.", "втр.ударів", "міст мс", "BT/с", "завис.", "мік.втр"
@@ -1248,7 +1248,7 @@ fn trigger_report(eff: &[u8; 11]) -> Vec<u8> {
 
 /// Затримка й доставка ефектів адаптивних тригерів: надсилаємо ефект (як гра) і чекаємо, коли
 /// геймпад у вхідному звіті повідомить зміну стану тригерів (байти 41, 42, 47). Тригери не
-/// натискати. Працює однаково через міст і по кабелю.   ds5-bridge.exe --triggers
+/// натискати. Працює однаково через міст і по кабелю.   unwired.exe --triggers
 pub fn triggers() -> Result<()> {
     println!("Тест адаптивних тригерів (~1 хв). Тригери не натискайте.\n");
     let api = hidapi::HidApi::new().context("HID")?;
@@ -1310,7 +1310,7 @@ pub fn triggers() -> Result<()> {
         n / span.max(0.001)
     };
     let _ = imu.finish();
-    let mut t = format!("DS5 Bridge — тест адаптивних тригерів {}\nHID: {}, звітів/с: {rate:.0}\n\n", stamp(), info.product_string().unwrap_or(""));
+    let mut t = format!("Unwired — тест адаптивних тригерів {}\nHID: {}, звітів/с: {rate:.0}\n\n", stamp(), info.product_string().unwrap_or(""));
     t += &format!("{:<18}{:>9}{:>8}{:>8}{:>8}   стан тригерів у звіті геймпада (б.41 42 47): вимк → увімк\n", "ефект", "медіана", "мін", "p95", "не діяв");
     for l in &lines {
         t += l;

@@ -1,62 +1,157 @@
-# DS5 Bridge
+<p align="center">
+  <img src="rust/icons/icon.png" width="96" alt="Unwired icon">
+</p>
 
-Бездротовий DualSense на Windows, який система й ігри бачать як **дротовий USB DualSense**:
-адаптивні тригери, лайтбар, HD-хаптика, динамік, навушники й мікрофон контролера.
+<h1 align="center">Unwired</h1>
 
-Як це працює: окремий Bluetooth-донгл переведено на WinUSB, і `ds5-bridge.exe` сам веде
-Bluetooth-стек (власний, на Rust). Дані контролера він віддає Windows як віртуальний USB-пристрій
-через USB/IP (usbip-win2).
+<p align="center">
+  <b>Play with a wireless PS5 controller on Windows as if it were plugged in.</b><br>
+  Adaptive triggers, HD haptics, the speaker, headset jack and mic, all over Bluetooth.
+</p>
 
-## Структура
+<p align="center">
+  <a href="https://github.com/cosm1cus/unwired/actions/workflows/ci.yml"><img src="https://github.com/cosm1cus/unwired/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8b5cf6" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-27272a?logo=windows&logoColor=white" alt="Windows 10 / 11 x64">
+  <img src="https://img.shields.io/badge/Rust-2024-27272a?logo=rust&logoColor=white" alt="Rust 2024">
+  <a href="https://ko-fi.com/cosm1cus"><img src="https://img.shields.io/badge/Ko--fi-support-7c3aed?logo=kofi&logoColor=white" alt="Support on Ko-fi"></a>
+</p>
 
-| Шлях | Що це |
+<p align="center">
+  <img src="docs/screenshot.png" width="860" alt="Unwired window with a connected controller">
+</p>
+
+## Why
+
+Over Bluetooth, Windows games only get the basics from a DualSense: buttons, sticks and simple rumble.
+Adaptive triggers mostly work only in games that talk Bluetooth to the controller themselves, and HD haptics,
+the speaker and the mic don't work at all, because games send those as USB audio.
+
+Unwired runs its own Bluetooth stack on a separate USB dongle and shows Windows a **virtual wired
+DualSense** (through [usbip-win2](https://github.com/vadimgrn/usbip-win2)). Games see a cable and send
+everything they would send over USB; Unwired carries it to the controller over the air.
+
+## Highlights
+
+- **Everything a cable gives.** Adaptive triggers, HD haptics, lightbar and player LEDs, the controller
+  speaker, headset jack and microphone, motion and touchpad. No per-game setup, no Steam Input needed.
+- **Haptics close to a cable.** About 2 ms behind a cable, and the default *Authentic* character keeps
+  textures as strong as they are on USB (see [Measured](#measured)).
+- **Adaptive latency.** Haptics run with the shortest buffer while only haptics are playing, and switch to
+  a safer one when the speaker or mic is in use.
+- **Up to four controllers**, each on its own virtual USB port.
+- **Xbox mode** for games without PlayStation support: the controller shows up as an Xbox 360 pad, with rumble.
+  Per-game profiles can switch the mode automatically when a game starts.
+- **Control the PC from the couch.** PS + L2 + R2 turns the controller into a mouse and keyboard
+  (sticks, touchpad, ✕ Enter, ○ Esc); the game sees the controller at rest meanwhile.
+- **Turn the controller off** by pressing PS three times. Low-battery notifications.
+- **Motion for emulators** (optional): a DSU / cemuhook server for Cemu, Dolphin, Azahar and other emulators.
+- **A real app.** A small window in the style of the PS5 settings, a tray icon, autostart, and a built-in
+  tester for buttons, sticks, touchpad, motion, haptics, triggers, lightbar and speaker.
+
+## What you need
+
+- Windows 10 or 11, x64.
+- A PS5 controller (DualSense).
+- **A dedicated USB Bluetooth dongle** that Unwired can take over. It's tested with the Barrot dongle
+  `33FA:0001` (sold as "USB2.0-BT" / "BARROT Bluetooth Adapter"). The dongle is switched to the WinUSB driver,
+  so Windows no longer uses it for its own Bluetooth: keep your built-in Bluetooth for headphones and the rest.
+- [usbip-win2](https://github.com/vadimgrn/usbip-win2) (`setup.bat` downloads the installer).
+
+## Install
+
+There are no prebuilt releases yet, so build it (see [Develop](#develop)) and put `unwired.exe` in the
+project folder. Then:
+
+1. Run `setup.bat`. It checks the dongle and usbip-win2 and downloads the installers to `tools\`
+   (Zadig and usbip-win2 from their official GitHub releases).
+2. Install usbip-win2 (`tools\USBip-*-x64.exe`).
+3. Switch the dongle to WinUSB once: `tools\zadig-*.exe` → Options → List All Devices → pick the dongle
+   (`33FA 0001`) → WinUSB → Replace Driver. In other USB ports Unwired switches the driver itself.
+   **Don't touch the DualSense in Zadig.**
+4. Start `unwired.exe` and accept the administrator prompt. It's needed so PC control can click in
+   windows that run as administrator. After the first start Unwired runs through a Task Scheduler task
+   without a prompt. The task starts a protected copy in `C:\Program Files\Unwired\`, not the exe in your
+   folder (any program could replace that one), so after you swap in a new build the prompt appears once
+   more to refresh the copy.
+5. Click **Pair controller** and hold Create + PS on the controller until the light blinks fast.
+
+`autostart_off.bat` removes the tasks, the protected copy and the shortcuts.
+
+## Measured
+
+Everything below was measured with the tools built into Unwired (`--haptics-ab`, `--triggers`, `--measure`),
+which time the controller's own motion sensor against the signal sent to it.
+
+| | Cable | Unwired |
+|---|---|---|
+| Haptics, signal to felt vibration | ~89 ms | ~91 ms |
+| Adaptive trigger effect applied (round trip) | ~29.6 ms | ~31 ms |
+| Buttons and sticks, time inside Unwired | — | 0.01–0.2 ms |
+| Trigger effects delivered byte for byte | — | 48 / 48 |
+
+Most of the haptics delay is Windows audio itself and is the same on a cable.
+
+## Command line
+
+`unwired.exe --help` lists every option. Useful ones:
+
+| Option | What it does |
 |---|---|
-| `ds5-bridge.exe` | Міст із вікном (один файл, без залежностей) |
-| `run_bridge.bat` | Запустити міст (те саме, що подвійний клік по exe) |
-| `pair.bat` | Сполучити новий DualSense без вікна (у вікні є кнопка «Pair controller») |
-| `setup.bat` | Перший запуск: перевіряє драйвер донгла (Zadig) і usbip-win2 |
-| `autostart_on.bat` / `autostart_off.bat` | Задачі в Планувальнику, ярлик і автостарт (те саме вміє галочка у вікні) |
-| `dev/` | Діагностика й тести: консоль зі статистикою, вимірювання хаптики, автотест, трасування гри, профілі |
-| `rust/` | Код моста |
-| `scripts/` | PowerShell-скрипти для bat-файлів |
-| `tools/` | Zadig, інсталятор usbip-win2, UsbTreeView, USBPcap |
-| `data/` | Ключі сполучення, адреса донгла, налаштування (**не публікувати**) |
-| `logs/` | Логи, виміри, трасування |
-| `archive/` | Старий прототип на Python (лише код, для довідки) |
+| `--console` | text mode with per-second stats (`dev\run_bridge_console.bat`) |
+| `--minimized` | start in the tray |
+| `--pair` | pair a controller without the window |
+| `--gain X` | haptics strength (1.0 = same as a cable) |
+| `--no-speaker` | don't send sound to the controller speaker |
+| `--trace` | record what a game sends to the controller (`logs\trace\`) |
+| `--no-elevate` | don't ask for administrator rights |
 
-## Перший запуск
+`dev\` has the measurement and diagnostics tools: haptics and trigger latency tests, an automatic test
+suite, a game trace and USB diagnostics.
 
-1. `setup.bat` — перевірить донгл і usbip-win2, за потреби завантажить інсталятори в `tools\`.
-2. Встановити usbip-win2 (`tools\USBip-*-x64.exe`).
-3. Донгл → WinUSB: `tools\zadig-2.9.exe` → Options → List All Devices → `USB2.0-BT` /
-   `BARROT Bluetooth Adapter` (33FA 0001) → WinUSB → Replace Driver. Потрібно лише раз:
-   в інших портах міст перемикає драйвер сам. **Драйвер DualSense у Zadig не чіпати.**
-4. Запустити `ds5-bridge.exe` і прийняти запит адміністратора (лише перший раз — далі міст
-   запускається через задачу в Планувальнику без запиту).
-   Задача запускає не exe з цієї папки (її може змінити будь-яка програма без прав
-   адміністратора), а його захищену копію в `C:\Program Files\DS5 Bridge\`. Тому після
-   заміни `ds5-bridge.exe` новою збіркою (або переносу папки) запит адміністратора з'явиться
-   ще раз — так міст оновлює копію. `autostart_off.bat` прибирає і задачі, і копію.
-5. У вікні «Pair controller», на DualSense затиснути Create + PS до швидкого блимання.
+## Your data
 
-## Можливості вікна
+Unwired doesn't talk to the internet. Its servers listen on `127.0.0.1` only (USB/IP on 3240, the optional
+DSU server on 26760). Pairing keys, settings and logs stay in the `data\` and `logs\` folders next to the exe.
+Only `setup.bat` goes online, to download Zadig, usbip-win2 and UsbTreeView from their official sites.
 
-- Тести геймпада: кнопки, стіки, тачпад, рух, хаптика, тригери, лайтбар, динамік.
-- Налаштування: сила хаптики, затримка (Low / Balanced / Reliable), тиха хаптика,
-  звук на геймпад (Auto / Always on / Off), згортання в трей, автостарт.
-- **Керування ПК з геймпада:** PS + L2 + R2 (комбінацію можна змінити). Лівий стік або тачпад —
-  курсор, правий стік або два пальці — прокрутка, R2 / тачпад — ліва кнопка, L2 — права,
-  ✕ Enter, ○ Esc, хрестовина — стрілки. Гра в цей час бачить геймпад у спокої.
+## Develop
 
-## Параметри командного рядка
+You need [Rust](https://rustup.rs) (stable, MSVC), the Visual Studio C++ build tools and CMake
+(for the static Opus build).
 
-`ds5-bridge.exe --help` — усі параметри. Корисні:
+```powershell
+git clone https://github.com/cosm1cus/unwired.git
+cd unwired\rust
+cargo test
+cargo build --release
+copy target\release\unwired.exe ..
+```
 
-| Параметр | Що робить |
+## Layout
+
+| Path | What's there |
 |---|---|
-| `--console` | текстовий режим зі статистикою щосекунди (`dev\run_bridge_console.bat`) |
-| `--gain X` | сила хаптики (1.0 = як по кабелю) |
-| `--audio-buffer N` | буфер аудіо в геймпаді (48 / 56 / 64) |
-| `--no-speaker` | без звуку на динамік геймпада |
-| `--trace` | записати, що гра шле геймпаду (`logs\trace\`) |
-| `--no-elevate` | не просити права адміністратора |
+| `rust/src/` | The app: Bluetooth stack (`dongle`, `hci`, `host`, `keys`), the controller bridge (`bridge`, `multi`, `ds5`, `opus`), USB/IP server (`usbip`), Xbox mode (`xbox`), DSU (`dsu`), PC control (`pcmode`), measurements (`measure`) |
+| `ui/app/` | The window (plain HTML, CSS and JS in Tauri 2); open `index.html` in a browser to see it with demo data |
+| `scripts/`, `*.bat` | Setup, autostart and diagnostics |
+| `dev/` | Measurement and test launchers |
+
+## Support
+
+Unwired is free and stays that way. If it brought your triggers back, you can
+[buy me a coffee on Ko-fi](https://ko-fi.com/cosm1cus). Bug reports and ideas in
+[issues](https://github.com/cosm1cus/unwired/issues) help just as much.
+
+## Thanks
+
+- [DS5Dongle](https://github.com/awalol/DS5Dongle): the USB descriptors of the virtual wired controller follow it.
+- [usbip-win2](https://github.com/vadimgrn/usbip-win2), which makes the virtual USB device possible.
+- The Linux `hid-playstation` driver and SDL, for documenting the controller's reports.
+
+## License
+
+[MIT](LICENSE).
+
+Unwired is an independent project, not affiliated with or endorsed by Sony Interactive Entertainment or Microsoft.
+PlayStation, PS5 and DualSense are trademarks of Sony Interactive Entertainment Inc.; Xbox is a trademark of Microsoft.

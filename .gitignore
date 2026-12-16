@@ -9,7 +9,11 @@ rust/target/
 archive/
 
 # зібраний exe (збирається з rust/)
+/unwired*.exe
 /ds5-bridge*.exe
+
+# локальні налаштування Claude Code
+.claude/
 
 # згенеровано tauri-build
 rust/gen/

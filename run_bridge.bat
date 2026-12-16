@@ -1,4 +1,4 @@
 @echo off
-rem Starts DS5 Bridge (window). You can also just double-click ds5-bridge.exe.
-rem Old text view with the stats table: ds5-bridge.exe --console
-start "" "%~dp0ds5-bridge.exe" %*
+rem Starts Unwired (window). You can also just double-click unwired.exe.
+rem Old text view with the stats table: unwired.exe --console
+start "" "%~dp0unwired.exe" %*

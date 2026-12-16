@@ -450,7 +450,7 @@ pub fn run(minimized: bool, on_exit: impl FnOnce() + Send + 'static) -> Result<(
             chord_recording,
         ])
         .setup(move |app| {
-            let open = MenuItem::with_id(app, "open", "Open DS5 Bridge", true, None::<&str>)?;
+            let open = MenuItem::with_id(app, "open", "Open Unwired", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
             let menu = Menu::with_items(app, &[&open, &sep, &quit])?;

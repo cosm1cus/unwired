@@ -32,7 +32,7 @@ impl Balloon {
             CreateWindowExW(
                 0,
                 wide("STATIC").as_ptr(),
-                wide("DS5 Bridge notifications").as_ptr(),
+                wide("Unwired notifications").as_ptr(),
                 0,
                 0,
                 0,

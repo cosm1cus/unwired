@@ -1,6 +1,6 @@
 @echo off
 cd /d "%~dp0"
-rem Creates the "DS5 Bridge" task (runs as admin without a UAC prompt) + shortcuts.
+rem Creates the "Unwired" task (runs as admin without a UAC prompt) + shortcuts.
 rem   autostart_on.bat          - start with Windows
 rem   autostart_on.bat noauto   - shortcuts only, no autostart
 net session >nul 2>&1
