@@ -11,14 +11,16 @@
 
 <p align="center">
   <a href="https://github.com/cosm1cus/unwired/actions/workflows/ci.yml"><img src="https://github.com/cosm1cus/unwired/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/cosm1cus/unwired/releases/latest"><img src="https://img.shields.io/github/v/release/cosm1cus/unwired?color=8b5cf6" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8b5cf6" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-27272a?logo=windows&logoColor=white" alt="Windows 10 / 11 x64">
   <img src="https://img.shields.io/badge/Rust-2024-27272a?logo=rust&logoColor=white" alt="Rust 2024">
+  <img src="https://img.shields.io/badge/Tauri-2-27272a?logo=tauri&logoColor=white" alt="Tauri 2">
   <a href="https://ko-fi.com/cosm1cus"><img src="https://img.shields.io/badge/Ko--fi-support-7c3aed?logo=kofi&logoColor=white" alt="Support on Ko-fi"></a>
 </p>
 
 <p align="center">
-  <img src="docs/screenshot.png" width="860" alt="Unwired window with a connected controller">
+  <img src="docs/images/controllers.png" width="860" alt="Unwired with a connected controller: live triggers, sticks and readouts around a line drawing">
 </p>
 
 ## Why
@@ -46,8 +48,38 @@ everything they would send over USB; Unwired carries it to the controller over t
   (sticks, touchpad, ✕ Enter, ○ Esc); the game sees the controller at rest meanwhile.
 - **Turn the controller off** by pressing PS three times. Low-battery notifications.
 - **Motion for emulators** (optional): a DSU / cemuhook server for Cemu, Dolphin, Azahar and other emulators.
-- **A real app.** A small window in the style of the PS5 settings, a tray icon, autostart, and a built-in
-  tester for buttons, sticks, touchpad, motion, haptics, triggers, lightbar and speaker.
+- **A real app.** A calm window that reads like an instrument: the controller as a line drawing with live
+  triggers, sticks and touchpad around it, a tray icon, autostart, an installer, and a built-in tester for
+  buttons, motion, haptics, triggers, lightbar and speaker.
+
+## A closer look
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/settings.png" alt="Haptics and audio settings: strength slider, character, latency, controller audio"></td>
+    <td width="50%"><img src="docs/images/profiles.png" alt="Game profiles with Elden Ring running in Xbox 360 mode"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Haptics &amp; audio</b>: strength, <i>Authentic</i> or <i>Smooth</i>, adaptive latency</td>
+    <td align="center"><b>Game profiles</b>: Xbox 360 or DualSense per game, switched when it starts</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/motion.png" alt="Live gyroscope and accelerometer readouts"></td>
+    <td width="50%"><img src="docs/images/pairing.png" alt="Pairing dialog with a countdown"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Tester</b>: buttons, sticks, touchpad and motion live, plus haptics and trigger tests</td>
+    <td align="center"><b>Pairing</b>: hold Create + PS, up to four controllers</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/pc-control.png" alt="PC control settings with the toggle chord PS + L2 + R2"></td>
+    <td width="50%"><img src="docs/images/activity.png" alt="Activity log of the bridge"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>PC control</b>: the controller as mouse and keyboard, on your own button chord</td>
+    <td align="center"><b>Activity</b>: what the bridge did, in plain words</td>
+  </tr>
+</table>
 
 ## What you need
 
@@ -150,7 +182,7 @@ npx @tauri-apps/cli@2 build --config tauri.installer.json --bundles nsis
 | Path | What's there |
 |---|---|
 | `rust/src/` | The app: Bluetooth stack (`dongle`, `hci`, `host`, `keys`), the controller bridge (`bridge`, `multi`, `ds5`, `opus`), USB/IP server (`usbip`), Xbox mode (`xbox`), DSU (`dsu`), PC control (`pcmode`), measurements (`measure`) |
-| `ui/app/` | The window (plain HTML, CSS and JS in Tauri 2); open `index.html` in a browser to see it with demo data |
+| `ui/app/` | The window (plain HTML, CSS and JS in Tauri 2); open `index.html` in a browser to see it with demo data (`?page=settings`, `?tab=motion`, `?pair` pick a screen) |
 | `scripts/`, `*.bat` | Setup, autostart and diagnostics |
 | `rust/tauri.installer.json`, `rust/nsis/` | Installer settings and hooks |
 | `dev/` | Measurement and test launchers |

@@ -13,6 +13,8 @@ const SWATCHES = ['#ffffff', '#ff5a00', '#ffdc00', '#00ff78', '#00c8ff', '#ff007
 
 // ---------------------------------------------------------------- міст до Rust (або демо)
 const TAURI = window.__TAURI__;
+// демо-режим (без Tauri) приймає параметри адреси, див. demoApi
+const DEMO = new URLSearchParams(location.search);
 const api = TAURI ? {
   invoke: (c, a) => TAURI.core.invoke(c, a),
   listen: (e, f) => TAURI.event.listen(e, ev => f(ev.payload)),
@@ -457,6 +459,15 @@ function fmtClock(s) { return `${s / 60 | 0}:${String(s % 60).padStart(2, '0')}`
 function fmtUp(s) { const h = s / 3600 | 0, m = s / 60 % 60 | 0, x = String(s % 60).padStart(2, '0'); return h ? `${h}:${String(m).padStart(2, '0')}:${x}` : `${m}:${x}`; }
 
 // ---------------------------------------------------------------- демо без Tauri
+// Демо-режим (звичайний браузер) приймає параметри адреси — для скріншотів README:
+// ?page=settings|profiles|activity  &tab=motion|link  &slot=0..3  &pair  &game  &scroll=g-pc
+if (!TAURI) setTimeout(() => {
+  if (DEMO.has('slot')) { sel = +DEMO.get('slot'); render(); }
+  if (DEMO.has('page')) go(DEMO.get('page'));
+  if (DEMO.has('tab')) document.querySelector(`#ctabs [data-tab="${DEMO.get('tab')}"]`)?.click();
+  if (DEMO.has('scroll')) { const el = document.getElementById(DEMO.get('scroll')); if (el) $('#sheet').scrollTop = el.offsetTop - $('#sheet').offsetTop; }
+}, 100);
+
 function demoApi() {
   const handlers = {};
   const st = {
@@ -473,6 +484,18 @@ function demoApi() {
     events: [{ time: '02:43:15', kind: 'good', text: 'P1: controller AA:BB:CC:00:11:22 connected.' }, { time: '02:43:16', kind: 'good', text: 'P1: Windows sees the controller as a wired DualSense (USB port 1).' }, { time: '02:58:40', kind: 'info', text: 'P2: controller out of range or link lost — waiting for it to come back.' }],
     player_rgb: [[0, 0, 255], [255, 0, 0], [0, 255, 0], [255, 0, 255]],
   };
+  if (DEMO.has('pair')) st.pairing = { secs_left: 27, found: null };
+  if (DEMO.has('game')) {
+    st.mode = { name: 'Xbox 360', by: 'eldenring.exe' };
+    st.events.push({ time: '03:12:05', kind: 'good', text: 'eldenring.exe started — switching controllers to Xbox 360.' });
+  }
+  if (DEMO.get('page') === 'activity') st.events = [
+    { time: '02:41:58', kind: 'good', text: 'Dongle ready (02:00:00:DA:00:01). Press the PS button on a paired controller.' },
+    ...st.events,
+    { time: '03:12:05', kind: 'good', text: 'eldenring.exe started — switching controllers to Xbox 360.' },
+    { time: '04:20:11', kind: 'warn', text: 'P1: controller battery low — 20%. Plug it in soon.' },
+    { time: '04:38:47', kind: 'good', text: 'eldenring.exe closed — back to DualSense.' },
+  ];
   let t = 0;
   setInterval(() => {
     t += 0.016;
@@ -494,7 +517,7 @@ function demoApi() {
       if (c === 'running_apps') return ['cemu.exe', 'eldenring.exe', 'notepad.exe', 'steam.exe'];
       if (c === 'chord_name') return 'PS + L2 + R2';
       if (c === 'set_autostart') { st.autostart = a.on; return a.on; }
-      if (c === 'pair') { st.pairing = { secs_left: 40, found: null }; handlers.state?.(st); setTimeout(() => { st.pairing = null; handlers.state?.(st); }, 4000); }
+      if (c === 'pair' && !DEMO.has('pair')) { st.pairing = { secs_left: 40, found: null }; handlers.state?.(st); setTimeout(() => { st.pairing = null; handlers.state?.(st); }, 4000); }
       if (c === 'cancel_pair') { st.pairing = null; handlers.state?.(st); }
     },
     listen: (e, f) => { handlers[e] = f; },
