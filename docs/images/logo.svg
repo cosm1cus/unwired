@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
-  <!-- Знак Unwired, як у шапці вікна (ui/app/index.html), на чорному квадраті -->
+  <!-- The Unwired mark, as in the window's title bar (ui/app/index.html), on a black square -->
   <rect x="0.5" y="0.5" width="95" height="95" rx="21" fill="#0F0F0E" stroke="#2A2926"/>
   <g transform="translate(48 48) scale(3) translate(-9 -9.6)" fill="none" stroke="#EEEAE2" stroke-width="2.2">
     <path d="M4 3v6.5a5 5 0 0 0 10 0V3"/>

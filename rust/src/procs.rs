@@ -1,14 +1,14 @@
-//! Запущені програми — для профілів ігор. Знімок процесів (Toolhelp) коштує менше мілісекунди,
-//! а робимо його лише раз на кілька секунд і лише коли є хоч один профіль.
+//! Running programs — for game profiles. A process snapshot (Toolhelp) costs under a millisecond,
+//! and we take it only once every few seconds and only when there is at least one profile.
 
 use crate::xbox::Persona;
 use std::collections::HashSet;
 
-/// Профіль гри: коли запущено `exe`, Windows бачить геймпади в режимі `mode`.
+/// Game profile: while `exe` is running, Windows sees the controllers in `mode`.
 #[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
 pub struct GameProfile {
-    /// ім'я exe, як у Диспетчері завдань → Подробиці (напр. "eldenring.exe")
+    /// exe name as in Task Manager → Details (e.g. "eldenring.exe")
     pub exe: String,
     /// "dualsense" | "xbox360"
     pub mode: String,
@@ -20,7 +20,7 @@ pub fn normalize_exe(s: &str) -> String {
     if s.is_empty() || s.ends_with(".exe") { s } else { format!("{s}.exe") }
 }
 
-/// Режим з першого профілю, чия гра зараз запущена (і її exe); інакше — режим за замовчуванням.
+/// Mode from the first profile whose game is running (and its exe); otherwise the default mode.
 pub fn pick_mode(profiles: &[GameProfile], running: &HashSet<String>, default: Persona) -> (Persona, Option<String>) {
     for p in profiles {
         let exe = normalize_exe(&p.exe);
@@ -31,7 +31,7 @@ pub fn pick_mode(profiles: &[GameProfile], running: &HashSet<String>, default: P
     (default, None)
 }
 
-/// Імена exe всіх запущених процесів (малими літерами).
+/// Names of all running processes' exes (lowercase).
 #[cfg(windows)]
 pub fn running_exes() -> HashSet<String> {
     snapshot().into_iter().map(|(_, n)| n).collect()
@@ -41,7 +41,7 @@ pub fn running_exes() -> HashSet<String> {
     HashSet::new()
 }
 
-/// Програми з видимими вікнами — список «вибрати з запущених» у налаштуваннях.
+/// Programs with visible windows — the "pick from running" list in settings.
 #[cfg(windows)]
 pub fn windowed_apps() -> Vec<String> {
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
@@ -119,8 +119,8 @@ mod tests {
         let run: HashSet<String> = ["game2.exe".to_string(), "explorer.exe".to_string()].into();
         assert_eq!(pick_mode(&ps, &run, Persona::Xbox360), (Persona::DualSense, Some("game2.exe".into())));
         let run: HashSet<String> = ["game1.exe".to_string(), "game2.exe".to_string()].into();
-        assert_eq!(pick_mode(&ps, &run, Persona::DualSense).0, Persona::Xbox360, "порядок у списку — пріоритет");
-        assert_eq!(pick_mode(&ps, &HashSet::new(), Persona::DualSense), (Persona::DualSense, None), "нічого не запущено — режим за замовчуванням");
+        assert_eq!(pick_mode(&ps, &run, Persona::DualSense).0, Persona::Xbox360, "list order is the priority");
+        assert_eq!(pick_mode(&ps, &HashSet::new(), Persona::DualSense), (Persona::DualSense, None), "nothing running — default mode");
     }
 
     #[test]

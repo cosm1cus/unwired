@@ -1,7 +1,7 @@
-//! Стан для вікна: донгл, геймпади P1–P4, журнал подій, налаштування, команди.
+//! State for the window: dongle, controllers P1–P4, activity log, settings, commands.
 //!
-//! Саме вікно — app.rs (Tauri) + ui/app (HTML/CSS/JS). Міст працює у фонових потоках; вікно
-//! лише читає стан (`Status`, мости) і шле команди супервізору (`Cmd`). Детальний лог — у logs\.
+//! The window itself is app.rs (Tauri) + ui/app (HTML/CSS/JS). The bridge runs in background threads; the window
+//! only reads state (`Status`, bridges) and sends commands to the supervisor (`Cmd`). The detailed log is in logs\.
 
 use crate::bridge::Bridge;
 use crate::hci::Addr;
@@ -16,14 +16,14 @@ use tokio::sync::{mpsc, watch};
 pub const SLOTS: usize = 4;
 pub const TITLE: &str = "Unwired";
 
-// ---------------------------------------------------------------------------- спільний стан
-/// Команди з вікна супервізору.
+// ---------------------------------------------------------------------------- shared state
+/// Commands from the window to the supervisor.
 pub enum Cmd {
     Pair,
     CancelPair,
     Forget(Addr),
     Disconnect(usize),
-    /// змінились режим або профілі ігор — перерахувати, як Windows бачить геймпади
+    /// the mode or game profiles changed: recompute how Windows sees the controllers
     ModeSettings,
 }
 
@@ -43,7 +43,7 @@ pub struct SlotView {
     pub connected: bool,
     pub since: Option<Instant>,
     pub usb_port: Option<String>,
-    /// коли віртуальний пристрій приберуть з Windows (контролер не повернувся)
+    /// when the virtual device is removed from Windows (the controller did not come back)
     pub detach_at: Option<Instant>,
     pub rate_in: u32,
     pub lat_in: Option<f32>,
@@ -65,7 +65,7 @@ pub struct Status {
     pub pairing: Option<PairingView>,
     pub slots: Vec<SlotView>,
     pub paired: Vec<Addr>,
-    /// поточний режим (назва) і гра з профілю, через яку він увімкнений
+    /// current mode (name) and the game profile that enabled it
     pub mode: (String, Option<String>),
 }
 
@@ -85,7 +85,7 @@ struct Event {
 pub struct Shared {
     pub status: Mutex<Status>,
     events: Mutex<VecDeque<Event>>,
-    /// мости слотів P1–P4 (ставить супервізор)
+    /// slot bridges P1–P4 (set by the supervisor)
     pub bridges: OnceLock<Vec<Arc<Bridge>>>,
     cmd_tx: mpsc::UnboundedSender<Cmd>,
     pub cmd_rx: Mutex<Option<mpsc::UnboundedReceiver<Cmd>>>,
@@ -119,7 +119,7 @@ pub fn init(settings: Settings) -> Arc<Shared> {
     sh
 }
 
-/// Є вікно (а не консольний режим).
+/// There is a window (not console mode).
 pub fn shared() -> Option<&'static Arc<Shared>> {
     SHARED.get()
 }
@@ -128,12 +128,12 @@ pub fn request_repaint() {
     repaint();
 }
 
-/// Згорнуте вікно ховати в трей (налаштування).
+/// Hide the minimized window in the tray (setting).
 pub fn minimize_to_tray() -> bool {
     SHARED.get().map(|s| s.settings.lock().minimize_to_tray).unwrap_or(true)
 }
 
-/// Підказка на іконці в треї: стан слотів.
+/// Tooltip on the tray icon: slot state.
 pub fn tray_tooltip() -> String {
     let Some(sh) = SHARED.get() else { return TITLE.into() };
     let st = sh.status.lock().clone();
@@ -163,7 +163,7 @@ pub fn tray_tooltip() -> String {
     t
 }
 
-/// Лічильник змін стану: вікно перемальовується, коли він змінився.
+/// State change counter: the window redraws when it changes.
 static VERSION: AtomicU64 = AtomicU64::new(0);
 
 fn repaint() {
@@ -174,19 +174,19 @@ pub fn version() -> u64 {
     VERSION.load(Ordering::Relaxed)
 }
 
-/// Журнал подій для вікна: (час, вид, текст).
+/// Activity log for the window: (time, kind, text).
 pub fn events() -> Vec<(String, Kind, String)> {
     SHARED.get().map(|s| s.events.lock().iter().map(|e| (e.time.clone(), e.kind, e.text.clone())).collect()).unwrap_or_default()
 }
 
-/// Команда супервізору (з вікна).
+/// Command to the supervisor (from the window).
 pub fn send_cmd(c: Cmd) {
     if let Some(sh) = SHARED.get() {
         let _ = sh.cmd_tx.send(c);
     }
 }
 
-/// Нові налаштування з вікна: застосувати до мостів, зберегти, перерахувати режим.
+/// New settings from the window: apply to the bridges, save, recompute the mode.
 pub fn apply_settings(s: Settings) {
     let Some(sh) = SHARED.get() else { return };
     let before = sh.settings.lock().clone();
@@ -211,7 +211,7 @@ pub fn apply_settings(s: Settings) {
         }
     }
     if s.latency != before.latency {
-        // налаштування у вікні головніші за тестовий профіль із bat-файлів
+        // settings in the window take precedence over the test profile from the bat files
         let _ = std::fs::remove_file(crate::base_dir().join("data").join("live_profile.txt"));
     }
     crate::pcmode::configure(s.pc_control, &s.pc_chord, s.pc_speed);
@@ -224,7 +224,7 @@ pub fn apply_settings(s: Settings) {
     repaint();
 }
 
-/// Подія для журналу у вікні (англійською).
+/// Event for the activity log in the window (in English).
 pub fn event(kind: Kind, text: impl Into<String>) {
     let Some(sh) = SHARED.get() else { return };
     let mut ev = sh.events.lock();
@@ -261,40 +261,40 @@ fn clock() -> String {
     }
 }
 
-// ---------------------------------------------------------------------------- налаштування
+// ---------------------------------------------------------------------------- settings
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub struct Settings {
-    /// сила хаптики (1.0 = як по кабелю)
+    /// haptics strength (1.0 = same as over the cable)
     pub haptics_gain: f32,
-    /// звук гри на динамік/навушники геймпада
+    /// game audio to the controller's speaker/headphones
     pub speaker: bool,
-    /// згорнуте вікно ховати в трей
+    /// hide the minimized window in the tray
     pub minimize_to_tray: bool,
-    /// затримка: "adaptive" (40×1, коли радіо везе лише хаптику; 64×2 — коли й звук/мікрофон)
-    /// | "reliable" (64×2 завжди) | старі "low" (48) / "balanced" (56)
+    /// latency: "adaptive" (40×1 when the radio carries only haptics; 64×2 when audio/microphone too)
+    /// | "reliable" (64×2 always) | legacy "low" (48) / "balanced" (56)
     pub latency: String,
-    /// найтихіші події, що в 8 бітах зникли б, слати з силою 1 з 127
+    /// send the quietest events, which would vanish at 8 bits, with strength 1 of 127
     pub quiet_haptics: bool,
-    /// звук на динамік лише коли він є (Auto); false — завжди повні пакети
+    /// audio to the speaker only when it is present (Auto); false — always full packets
     pub speaker_auto: bool,
-    /// керування ПК з геймпада
+    /// PC control from the controller
     pub pc_control: bool,
-    /// комбінація, що вмикає/вимикає режим ПК
+    /// chord that toggles PC control
     pub pc_chord: String,
-    /// швидкість курсора (1.0 — звичайна)
+    /// cursor speed (1.0 is normal)
     pub pc_speed: f32,
-    /// як Windows бачить геймпади: "dualsense" | "xbox360"
+    /// how Windows sees the controllers: "dualsense" | "xbox360"
     pub controller_mode: String,
-    /// попереджати про низький заряд (20 % і 10 %)
+    /// warn about low battery (20% and 10%)
     pub battery_alerts: bool,
-    /// три швидкі натискання PS вимикають геймпад
+    /// three quick PS presses turn the controller off
     pub ps_triple_off: bool,
-    /// профілі ігор: запущено exe → свій режим
+    /// game profiles: exe running → its own mode
     pub profiles: Vec<crate::procs::GameProfile>,
-    /// DSU-сервер руху для емуляторів (UDP 26760)
+    /// DSU motion server for emulators (UDP 26760)
     pub dsu_server: bool,
-    /// характер хаптики: "authentic" (як по кабелю, без фільтра) | "smooth" (FIR до 1350 Гц)
+    /// haptics feel: "authentic" (same as over the cable, no filter) | "smooth" (FIR up to 1350 Hz)
     pub haptics_character: String,
 }
 
@@ -324,7 +324,7 @@ impl Settings {
     fn path() -> std::path::PathBuf {
         crate::base_dir().join("data").join("settings.json")
     }
-    /// Перетворення хаптики 48→3 кГц за налаштуванням.
+    /// Haptics conversion 48→3 kHz according to the setting.
     pub fn haptic_resample(&self) -> crate::bridge::HapticResample {
         if self.haptics_character == "smooth" { crate::bridge::HapticResample::Fir } else { crate::bridge::HapticResample::Point }
     }
@@ -354,7 +354,7 @@ impl Settings {
     }
 }
 
-// ---------------------------------------------------------------------------- автозапуск
+// ---------------------------------------------------------------------------- autostart
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
 fn wide(s: &str) -> Vec<u16> {
@@ -372,7 +372,7 @@ pub fn autostart_set(on: bool) -> bool {
     crate::elevate::set_autostart(on)
 }
 
-/// Старий автостарт через HKCU\...\Run (до запуску з правами адміністратора).
+/// Legacy autostart via HKCU\...\Run (from before launching with administrator rights).
 #[cfg(windows)]
 pub fn autostart_reg_get() -> bool {
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
@@ -408,7 +408,7 @@ pub fn autostart_set(_on: bool) -> bool {
     false
 }
 
-/// Інший екземпляр уже працює? Тоді показуємо його вікно.
+/// Is another instance already running? Then show its window.
 #[cfg(windows)]
 pub fn already_running() -> bool {
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
@@ -441,11 +441,11 @@ pub fn open_file(p: std::path::PathBuf) {
     let _ = std::process::Command::new("notepad").arg(p).spawn();
 }
 
-// ---------------------------------------------------------------------------- гравці
+// ---------------------------------------------------------------------------- players
 pub const PLAYER_RGB: [(u8, u8, u8); SLOTS] = [(0, 0, 255), (255, 0, 0), (0, 255, 0), (255, 0, 255)];
 pub const PLAYER_LEDS: [u8; SLOTS] = [0x04, 0x0A, 0x15, 0x1B];
 
-// ---------------------------------------------------------------------------- інпут
+// ---------------------------------------------------------------------------- input
 #[derive(Default, Clone)]
 struct Pad {
     lx: u8,
@@ -465,7 +465,7 @@ struct Pad {
 }
 
 impl Pad {
-    /// USB-інпут 0x01 (64 байти).
+    /// USB input 0x01 (64 bytes).
     fn parse(d: &[u8]) -> Option<Pad> {
         if d.len() < 64 || d[0] != 0x01 {
             return None;
@@ -518,8 +518,8 @@ impl Pad {
     }
 }
 
-// ---------------------------------------------------------------------------- демо
-/// `--ui-demo`: вигаданий стан без донгла — щоб дивитися на вікно.
+// ---------------------------------------------------------------------------- demo
+/// `--ui-demo`: fake state without a dongle, for looking at the window.
 pub fn demo(view: &str) {
     let sh = init(Settings::default());
     if view == "pairing" {

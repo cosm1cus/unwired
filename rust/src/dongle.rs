@@ -1,6 +1,6 @@
-//! USB-донгл як HCI-транспорт (WinUSB через nusb, без libusb).
+//! USB dongle as an HCI transport (WinUSB via nusb, no libusb).
 //!
-//! Команди — control OUT (0x20), події — interrupt IN, ACL — bulk IN/OUT.
+//! Commands are control OUT (0x20), events are interrupt IN, ACL is bulk IN/OUT.
 
 use anyhow::{anyhow, bail, Context, Result};
 use log::{info, warn};
@@ -11,13 +11,13 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
-/// Скільки зайвих байтів Barrot ми викинули (див. `EventSplitter`).
+/// How many stray Barrot bytes we dropped (see `EventSplitter`).
 pub static BARROT_DROPPED: AtomicU64 = AtomicU64::new(0);
 
 pub struct Dongle {
     pub cmd_tx: mpsc::UnboundedSender<Vec<u8>>,
     pub acl_tx: mpsc::UnboundedSender<Vec<u8>>,
-    /// true, коли донгл від'єднано або USB перестав відповідати
+    /// true when the dongle is unplugged or USB stopped responding
     pub lost: watch::Receiver<bool>,
     pub out_busy: Arc<AtomicBool>,
     device: nusb::Device,
@@ -44,7 +44,7 @@ pub async fn present(vid: u16, pid: u16) -> bool {
     }
 }
 
-/// USB-скид донгла (як коротке перепідключення).
+/// USB reset of the dongle (like a brief replug).
 pub async fn usb_reset(vid: u16, pid: u16) -> bool {
     let Ok(mut it) = nusb::list_devices().await else { return false };
     let Some(info) = it.find(|d| d.vendor_id() == vid && d.product_id() == pid) else { return false };
@@ -79,7 +79,7 @@ impl Dongle {
             }
         }
         let (Some(ev_addr), Some(in_addr), Some(out_addr)) = (ev_addr, in_addr, out_addr) else {
-            bail!("у донгла немає потрібних HCI-ендпоінтів");
+            bail!("the dongle has no required HCI endpoints");
         };
 
         let mut ev_ep = iface.endpoint::<Interrupt, In>(ev_addr)?;
@@ -95,7 +95,7 @@ impl Dongle {
         let out_busy = Arc::new(AtomicBool::new(false));
         let mut tasks = Vec::new();
 
-        // ---- події ----
+        // ---- events ----
         {
             let lost = lost_tx.clone();
             tasks.push(tokio::spawn(async move {
@@ -108,7 +108,7 @@ impl Dongle {
                 loop {
                     let c = ev_ep.next_complete().await;
                     if let Err(e) = c.status {
-                        warn!("USB: події: {e:?}");
+                        warn!("USB: events: {e:?}");
                         let _ = lost.send(true);
                         return;
                     }
@@ -124,7 +124,7 @@ impl Dongle {
                 }
             }));
         }
-        // ---- ACL вхід ----
+        // ---- ACL in ----
         {
             let lost = lost_tx.clone();
             tasks.push(tokio::spawn(async move {
@@ -137,7 +137,7 @@ impl Dongle {
                 loop {
                     let c = in_ep.next_complete().await;
                     if let Err(e) = c.status {
-                        warn!("USB: ACL вхід: {e:?}");
+                        warn!("USB: ACL in: {e:?}");
                         let _ = lost.send(true);
                         return;
                     }
@@ -153,7 +153,7 @@ impl Dongle {
                 }
             }));
         }
-        // ---- ACL вихід (по одному трансферу, як у Bumble) ----
+        // ---- ACL out (one transfer at a time, like Bumble) ----
         {
             let lost = lost_tx.clone();
             let busy = out_busy.clone();
@@ -166,14 +166,14 @@ impl Dongle {
                     let c = out_ep.next_complete().await;
                     busy.store(false, Ordering::Relaxed);
                     if let Err(e) = c.status {
-                        warn!("USB: ACL вихід: {e:?}");
+                        warn!("USB: ACL out: {e:?}");
                         let _ = lost.send(true);
                         return;
                     }
                 }
             }));
         }
-        // ---- команди ----
+        // ---- commands ----
         {
             let lost = lost_tx.clone();
             let iface = iface.clone();
@@ -193,21 +193,21 @@ impl Dongle {
                         )
                         .await;
                     if let Err(e) = r {
-                        warn!("USB: команда {:02x}{:02x}: {e:?}", cmd[1], cmd[0]);
+                        warn!("USB: command {:02x}{:02x}: {e:?}", cmd[1], cmd[0]);
                         let _ = lost.send(true);
                         return;
                     }
                 }
             }));
         }
-        info!("донгл {vid:04X}:{pid:04X} відкрито (ендпоінти {ev_addr:#04x}/{in_addr:#04x}/{out_addr:#04x})");
+        info!("dongle {vid:04X}:{pid:04X} opened (endpoints {ev_addr:#04x}/{in_addr:#04x}/{out_addr:#04x})");
         Ok((
             Dongle { cmd_tx, acl_tx, lost: lost_rx, out_busy, device, tasks },
             DongleRx { events: ev_rx, acl: aclin_rx },
         ))
     }
 
-    /// Зупиняє всі USB-задачі й звільняє інтерфейс (щоб донгл можна було відкрити знову).
+    /// Stops all USB tasks and releases the interface (so the dongle can be opened again).
     pub fn close(&self) {
         for t in &self.tasks {
             t.abort();
@@ -219,8 +219,8 @@ impl Dongle {
     }
 }
 
-/// Склеює події з USB-трансферів. Обхід бага Barrot: якщо після трансферу лишився хвіст
-/// коротший за заголовок події (2 байти) — це зайвий байт, викидаємо (як btusb у Linux).
+/// Reassembles events from USB transfers. Works around a Barrot bug: if a tail shorter
+/// than an event header (2 bytes) is left after a transfer, it is a stray byte; drop it (as btusb does on Linux).
 #[derive(Default)]
 struct EventSplitter {
     buf: Vec<u8>,
@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn events_split_across_transfers() {
         let mut s = EventSplitter::default();
-        assert!(s.feed(&[0x0E, 0x04, 0x01]).is_empty(), "неповна подія чекає продовження");
+        assert!(s.feed(&[0x0E, 0x04, 0x01]).is_empty(), "incomplete event waits for the rest");
         let out = s.feed(&[0x03, 0x0C, 0x00, 0x13, 0x01, 0xAA]);
         assert_eq!(out, vec![vec![0x0E, 0x04, 0x01, 0x03, 0x0C, 0x00], vec![0x13, 0x01, 0xAA]]);
     }
@@ -287,7 +287,7 @@ mod tests {
         let out = s.feed(&[0x0E, 0x01, 0x00, 0xFF]);
         assert_eq!(out, vec![vec![0x0E, 0x01, 0x00]]);
         assert!(BARROT_DROPPED.load(Ordering::Relaxed) > before);
-        // наступний трансфер починається з чистого буфера
+        // the next transfer starts with a clean buffer
         assert_eq!(s.feed(&[0x0F, 0x00]), vec![vec![0x0F, 0x00]]);
     }
 

@@ -1,7 +1,7 @@
-//! Запис справжнього USB через USBPcap і розбір .pcap у той самий формат, що й trace.rs.
-//! `--usb-trace [сек]`: запускає USBPcapCMD на всіх кореневих хабах, чекає, зупиняє,
-//! знаходить у записі DualSense (054C:0CE6/0DF2) і пише logs\trace\<час>_usb.txt.
-//! `--parse-pcap файл...`: лише розбір уже записаних файлів.
+//! Captures real USB through USBPcap and parses .pcap into the same format as trace.rs.
+//! `--usb-trace [sec]`: starts USBPcapCMD on all root hubs, waits, stops,
+//! finds the DualSense (054C:0CE6/0DF2) in the capture and writes logs\trace\<time>_usb.txt.
+//! `--parse-pcap file...`: only parses already captured files.
 
 use crate::trace::Tracer;
 use anyhow::{bail, Context, Result};
@@ -22,18 +22,18 @@ struct Rec {
 }
 
 fn read_pcap(path: &Path, recs: &mut Vec<Rec>) -> Result<()> {
-    let b = std::fs::read(path).with_context(|| format!("читаю {}", path.display()))?;
+    let b = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     if b.len() < 24 {
         return Ok(());
     }
     let le = match u32::from_le_bytes([b[0], b[1], b[2], b[3]]) {
         0xa1b2c3d4 => true,
-        _ => bail!("{}: не pcap", path.display()),
+        _ => bail!("{}: not a pcap", path.display()),
     };
     let _ = le;
     let link = u32::from_le_bytes([b[20], b[21], b[22], b[23]]);
     if link != 249 {
-        bail!("{}: linktype {link}, а не USBPcap", path.display());
+        bail!("{}: linktype {link}, not USBPcap", path.display());
     }
     let u16_ = |p: usize| u16::from_le_bytes([b[p], b[p + 1]]);
     let u32_ = |p: usize| u32::from_le_bytes([b[p], b[p + 1], b[p + 2], b[p + 3]]);
@@ -44,7 +44,7 @@ fn read_pcap(path: &Path, recs: &mut Vec<Rec>) -> Result<()> {
         let r = p + 16;
         p = r + incl;
         if p > b.len() || incl < 27 {
-            break; // обрізаний хвіст (зупинили запис)
+            break; // truncated tail (capture was stopped)
         }
         let hl = u16_(r) as usize;
         if hl > incl {
@@ -87,10 +87,10 @@ pub fn parse(files: &[PathBuf], out: &Path) -> Result<String> {
         }
     }
     if recs.is_empty() {
-        bail!("у записі немає жодного пакета — USBPcap нічого не зловив (можливо, потрібне перезавантаження після встановлення)");
+        bail!("the capture has no packets: USBPcap caught nothing (a reboot after installation may be needed)");
     }
     recs.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap());
-    // DualSense: за дескриптором пристрою (VID 054C, PID 0CE6/0DF2)
+    // DualSense: by device descriptor (VID 054C, PID 0CE6/0DF2)
     let mut ds: Vec<(u16, u16)> = vec![];
     for r in &recs {
         if r.xfer == 2 && r.data.len() >= 12 && r.data[0] == 18 && r.data[1] == 1 {
@@ -102,7 +102,7 @@ pub fn parse(files: &[PathBuf], out: &Path) -> Result<String> {
         }
     }
     if ds.is_empty() {
-        // запасний шлях: пристрій з ізохронним OUT на ep 0x01 і HID OUT на ep 0x03
+        // fallback: a device with isochronous OUT on ep 0x01 and HID OUT on ep 0x03
         let mut score: HashMap<(u16, u16), usize> = HashMap::new();
         for r in &recs {
             if (r.xfer == 0 && r.ep == 0x01) || (r.xfer == 1 && r.ep == 0x03) {
@@ -113,16 +113,16 @@ pub fn parse(files: &[PathBuf], out: &Path) -> Result<String> {
             ds.push(k);
         }
     }
-    let Some(&(bus, dev)) = ds.first() else { bail!("DualSense у записі не знайдено") };
+    let Some(&(bus, dev)) = ds.first() else { bail!("DualSense not found in the capture") };
     let t0 = recs.iter().find(|r| r.bus == bus && r.dev == dev).map(|r| r.t).unwrap_or(0.0);
-    let tr = Tracer::create(out, &format!("Справжній USB: що гра шле DualSense (USBPcap, шина {bus}, пристрій {dev})"))?;
+    let tr = Tracer::create(out, &format!("Real USB: what the game sends to the DualSense (USBPcap, bus {bus}, device {dev})"))?;
     let mut setups: HashMap<u64, ([u8; 8], Vec<u8>)> = HashMap::new();
     let mut last_t = 0.0;
     let (mut n_out, mut n_iso, mut n_ctl) = (0, 0, 0);
     for r in recs.iter().filter(|r| r.bus == bus && r.dev == dev) {
         let t = r.t - t0;
         last_t = t;
-        let to_dev = r.info & 1 == 0; // подання IRP (хост → пристрій)
+        let to_dev = r.info & 1 == 0; // IRP submission (host → device)
         match r.xfer {
             2 => match r.stage {
                 Some(0) if r.data.len() >= 8 => {
@@ -147,7 +147,7 @@ pub fn parse(files: &[PathBuf], out: &Path) -> Result<String> {
                 n_out += 1;
             }
             0 if r.ep & 0x80 == 0 && to_dev => {
-                // у поданні OUT-URB USBPcap пише довжини пакетів нулями — беремо з офсетів
+                // in an OUT URB submission USBPcap writes packet lengths as zeros, so take them from the offsets
                 for (i, &(off, len)) in r.iso.iter().enumerate() {
                     let next = r.iso.get(i + 1).map(|x| x.0 as usize).unwrap_or(r.data.len());
                     let o = off as usize;
@@ -165,7 +165,7 @@ pub fn parse(files: &[PathBuf], out: &Path) -> Result<String> {
         }
     }
     tr.finish(last_t);
-    Ok(format!("DualSense: шина {bus}, пристрій {dev}; output-репортів {n_out}, керівних запитів {n_ctl}, аудіопакетів {n_iso}"))
+    Ok(format!("DualSense: bus {bus}, device {dev}; output reports {n_out}, control requests {n_ctl}, audio packets {n_iso}"))
 }
 
 fn stamp() -> String {
@@ -194,13 +194,13 @@ pub fn usb_trace(secs: u64) -> Result<()> {
         .iter()
         .map(PathBuf::from)
         .find(|p| p.exists())
-        .context("USBPcap не встановлено (немає C:\\Program Files\\USBPcap\\USBPcapCMD.exe) — запустіть інсталятор з https://desowin.org/usbpcap і перезавантажте ПК")?;
+        .context("USBPcap is not installed (C:\\Program Files\\USBPcap\\USBPcapCMD.exe is missing): run the installer from https://desowin.org/usbpcap and reboot")?;
     let dir = trace_dir();
     std::fs::create_dir_all(&dir)?;
     let st = stamp();
-    println!("Запис справжнього USB (USBPcap) — {secs} с.");
-    println!("DualSense має бути підключений КАБЕЛЕМ, а наш міст — закритий.");
-    println!("Запустіть гру й робіть те саме, що й під час запису через міст.\n");
+    println!("Capturing real USB (USBPcap) for {secs} s.");
+    println!("The DualSense must be connected by CABLE and our bridge must be closed.");
+    println!("Start the game and do the same as during the capture through the bridge.\n");
     let mut kids = vec![];
     let mut files = vec![];
     for n in 1..=12 {
@@ -219,7 +219,7 @@ pub fn usb_trace(secs: u64) -> Result<()> {
         }
     }
     std::thread::sleep(std::time::Duration::from_secs(2));
-    // хаби, яких немає, USBPcapCMD закриває одразу
+    // USBPcapCMD exits immediately for hubs that don't exist
     let mut live = 0;
     for k in kids.iter_mut() {
         if matches!(k.try_wait(), Ok(None)) {
@@ -227,9 +227,9 @@ pub fn usb_trace(secs: u64) -> Result<()> {
         }
     }
     if live == 0 {
-        bail!("USBPcapCMD не запустився на жодному хабі — потрібні права адміністратора й перезавантаження після встановлення USBPcap");
+        bail!("USBPcapCMD did not start on any hub: administrator rights and a reboot after installing USBPcap are required");
     }
-    println!("Пишу з {live} хабів. Грайте… (Enter — зупинити раніше)");
+    println!("Capturing from {live} hubs. Play... (Enter stops early)");
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = std::io::stdin().read_line(&mut String::new());
@@ -242,10 +242,10 @@ pub fn usb_trace(secs: u64) -> Result<()> {
         }
         let left = secs.saturating_sub(t0.elapsed().as_secs());
         if left % 10 == 0 {
-            println!("  ще {left} с");
+            println!("  {left} s left");
         }
     }
-    println!("Зупиняю запис…");
+    println!("Stopping the capture...");
     for k in kids.iter_mut() {
         let _ = k.kill();
         let _ = k.wait();
@@ -257,6 +257,6 @@ pub fn usb_trace(secs: u64) -> Result<()> {
     }
     let out = dir.join(format!("{st}_usb.txt"));
     let s = parse(&files, &out)?;
-    println!("{s}\nГотово: {}", out.display());
+    println!("{s}\nDone: {}", out.display());
     Ok(())
 }

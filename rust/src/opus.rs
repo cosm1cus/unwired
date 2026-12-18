@@ -1,9 +1,9 @@
-//! Opus (вбудований libopus): динамік/навушники контролера і його мікрофон.
+//! Opus (embedded libopus): the controller's speaker/headphones and its mic.
 
 use audiopus_sys as ffi;
 use std::ffi::CStr;
 
-const APP_RESTRICTED_LOWDELAY: i32 = 2051; // лише CELT, мінімальна затримка
+const APP_RESTRICTED_LOWDELAY: i32 = 2051; // CELT only, minimum latency
 const SET_BITRATE: i32 = 4002;
 const SET_VBR: i32 = 4006;
 const SET_COMPLEXITY: i32 = 4010;
@@ -14,7 +14,7 @@ pub fn version() -> String {
     unsafe { CStr::from_ptr(ffi::opus_get_version_string()).to_string_lossy().into_owned() }
 }
 
-/// 48 кГц стерео, кадри 10 мс (480 семплів), CBR рівно `frame_bytes` байтів.
+/// 48 kHz stereo, 10 ms frames (480 samples), CBR of exactly `frame_bytes` bytes.
 pub struct Encoder {
     st: *mut ffi::OpusEncoder,
     frame_bytes: usize,
@@ -37,7 +37,7 @@ impl Encoder {
         Some(Encoder { st, frame_bytes })
     }
 
-    /// 480 стерео-семплів (960 i16) → кадр рівно `frame_bytes` байтів.
+    /// 480 stereo samples (960 i16) -> a frame of exactly `frame_bytes` bytes.
     pub fn encode(&mut self, pcm: &[i16]) -> Option<Vec<u8>> {
         let mut out = vec![0u8; self.frame_bytes];
         let n = unsafe {
@@ -46,7 +46,7 @@ impl Encoder {
         if n < 0 {
             return None;
         }
-        Some(out) // хвіст лишається нулями, як у Python-версії
+        Some(out) // the tail stays zero, as in the Python version
     }
 }
 
@@ -56,7 +56,7 @@ impl Drop for Encoder {
     }
 }
 
-/// Моно 48 кГц (мікрофон DualSense: пакети по 71 байт, 10 мс).
+/// Mono 48 kHz (DualSense mic: 71-byte packets, 10 ms).
 pub struct Decoder {
     st: *mut ffi::OpusDecoder,
 }

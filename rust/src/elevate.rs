@@ -1,15 +1,15 @@
-//! Міст працює з правами адміністратора: інакше режим ПК не може клікати у вікна,
-//! запущені від адміністратора (Windows UIPI). Щоб не питати UAC щоразу, міст сам
-//! заводить у Планувальнику завдань дві задачі з «найвищими правами»:
-//!   «Unwired»            — запуск на вимогу (звичайний запуск exe її й викликає);
-//!   «Unwired Autostart»  — при вході в Windows, згорнутим (галочка в налаштуваннях).
+//! The bridge runs with administrator rights: otherwise PC control cannot click into windows
+//! running as administrator (Windows UIPI). To avoid a UAC prompt every time, the bridge
+//! creates two Task Scheduler tasks with "highest privileges":
+//!   "Unwired"            — on-demand start (a normal exe launch calls it);
+//!   "Unwired Autostart"  — at Windows logon, minimized (checkbox in settings).
 //!
-//! Задачі запускають не exe з папки моста (її може змінити будь-яка програма без прав
-//! адміністратора — і тихо отримати адміністратора через задачу), а захищену копію в
-//! `Program Files\Unwired\`. Поруч із копією — `home.txt` зі шляхом до папки моста
-//! (data\, logs\). Обидва файли може записати лише адміністратор. Якщо exe у папці моста
-//! змінився (нова збірка) або папку перенесли, задача не запускається: один раз з'являється
-//! запит UAC, і адмінський процес оновлює копію.
+//! The tasks do not start the exe from the bridge's folder (any program without administrator
+//! rights can modify it, silently gaining administrator through the task) but a protected copy in
+//! `Program Files\Unwired\`. Next to the copy is `home.txt` with the path to the bridge's folder
+//! (data\, logs\). Only an administrator can write both files. If the exe in the bridge's folder
+//! changed (new build) or the folder was moved, the task does not start: a UAC prompt appears once
+//! and the admin process updates the copy.
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -22,12 +22,12 @@ const NO_WINDOW: u32 = 0x0800_0000;
 const INSTALL_DIR: &str = "Unwired";
 const EXE_NAME: &str = "unwired.exe";
 const HOME_FILE: &str = "home.txt";
-/// Стара назва (DS5 Bridge): її задачі й копію в Program Files прибирає `migrate_legacy`.
+/// Old name (DS5 Bridge): its tasks and the copy in Program Files are removed by `migrate_legacy`.
 const LEGACY_TASK: &str = "DS5 Bridge";
 const LEGACY_TASK_AUTO: &str = "DS5 Bridge Autostart";
 const LEGACY_DIR: &str = "DS5 Bridge";
 
-/// Program Files — від системи, а не зі змінної середовища (її користувач може підмінити).
+/// Program Files comes from the system, not from an environment variable (the user can override that).
 #[cfg(windows)]
 pub fn program_files() -> PathBuf {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
@@ -54,13 +54,13 @@ pub fn program_files() -> PathBuf {
     PathBuf::from("/opt")
 }
 
-/// Захищена копія exe, яку запускають задачі.
+/// The protected copy of the exe that the tasks run.
 pub fn secure_exe_path() -> PathBuf {
     program_files().join(INSTALL_DIR).join(EXE_NAME)
 }
 
-/// Папка моста для exe, запущеного з `exe_dir`: якщо поруч лежить home.txt (захищена копія) —
-/// шлях із нього, інакше None (папка моста — там, де exe).
+/// The bridge's folder for an exe started from `exe_dir`: if home.txt is next to it (protected copy),
+/// the path from it, otherwise None (the bridge's folder is where the exe is).
 pub fn installed_home(exe_dir: &Path) -> Option<PathBuf> {
     let s = std::fs::read_to_string(exe_dir.join(HOME_FILE)).ok()?;
     let p = PathBuf::from(s.trim_start_matches('\u{feff}').trim());
@@ -75,8 +75,8 @@ fn same_content(a: &Path, b: &Path) -> bool {
     matches!((std::fs::read(a), std::fs::read(b)), (Ok(x), Ok(y)) if x == y)
 }
 
-/// Задача запустить те саме, що запустив користувач: копія збігається з цим exe,
-/// а home.txt вказує на цю папку моста.
+/// The task will launch the same thing the user launched: the copy matches this exe,
+/// and home.txt points to this bridge folder.
 pub fn secure_copy_current() -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let dst = secure_exe_path();
@@ -84,14 +84,14 @@ pub fn secure_copy_current() -> bool {
     same_content(&exe, &dst) && home.is_some_and(|h| same_dir(&h, &crate::base_dir()))
 }
 
-/// Шляхи Windows не чутливі до регістру (ярлик може дати «c:\…» замість «C:\…»).
+/// Windows paths are case-insensitive (a shortcut may give "c:\…" instead of "C:\…").
 fn same_dir(a: &Path, b: &Path) -> bool {
     let n = |p: &Path| p.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
     n(a) == n(b)
 }
 
-/// Покласти цей exe і home.txt у Program Files (лише з правами адміністратора).
-/// Повертає шлях до копії; None — не вдалося (тоді задачі на неї не вказуватимуть).
+/// Put this exe and home.txt into Program Files (administrator rights only).
+/// Returns the path to the copy; None — failed (then the tasks won't point to it).
 fn install_secure_copy() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dst = secure_exe_path();
@@ -106,7 +106,7 @@ fn install_secure_copy() -> Option<PathBuf> {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(e);
             }
-            log::info!("Захищена копія моста оновлена: {}", dst.display());
+            log::info!("Protected copy of the bridge updated: {}", dst.display());
         }
         if !installed_home(&dir).is_some_and(|h| same_dir(&h, &home)) {
             let tmp = dir.join(format!("{HOME_FILE}.new"));
@@ -118,13 +118,13 @@ fn install_secure_copy() -> Option<PathBuf> {
     match r {
         Ok(()) => Some(dst),
         Err(e) => {
-            log::warn!("не вдалося оновити захищену копію в {}: {e}", dir.display());
+            log::warn!("failed to update the protected copy in {}: {e}", dir.display());
             None
         }
     }
 }
 
-/// Команда, яку запускає задача (None — задачі немає).
+/// The command the task runs (None — no task).
 fn task_command(name: &str) -> Option<String> {
     let mut c = Command::new("schtasks.exe");
     c.args(["/Query", "/TN", name, "/XML"]);
@@ -175,7 +175,7 @@ pub fn task_exists(name: &str) -> bool {
     schtasks(&["/Query", "/TN", name])
 }
 
-/// Другий екземпляр уже працює (м'ютекс є)? Не створює м'ютекс — для неадмінського запуску.
+/// Is a second instance already running (mutex exists)? Does not create the mutex — for non-admin launch.
 #[cfg(windows)]
 pub fn instance_running() -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
@@ -191,10 +191,10 @@ pub fn instance_running() -> bool {
     }
 }
 
-/// Перезапуститись з правами адміністратора. true — новий процес запущено, цей має вийти.
+/// Restart with administrator rights. true — a new process was started, this one must exit.
 #[cfg(windows)]
 pub fn relaunch_elevated(args: &[String]) -> bool {
-    // без аргументів — через задачу: без запиту UAC (лише якщо задача запустить цей самий exe)
+    // no arguments — via the task: no UAC prompt (only if the task launches this very exe)
     if args.is_empty() && task_exists(TASK) && secure_copy_current() && schtasks(&["/Run", "/TN", TASK]) {
         return true;
     }
@@ -220,7 +220,7 @@ fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-/// Створити/оновити задачу (лише з правами адміністратора).
+/// Create/update the task (administrator rights only).
 fn write_task(name: &str, exe: &Path, args: &str, at_logon: bool) -> bool {
     let user = format!("{}\\{}", std::env::var("USERDOMAIN").unwrap_or_default(), std::env::var("USERNAME").unwrap_or_default());
     let dir = exe.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
@@ -258,8 +258,8 @@ fn write_task(name: &str, exe: &Path, args: &str, at_logon: bool) -> bool {
         args = xml_escape(args),
         dir = xml_escape(&dir),
     );
-    // XML кладемо поруч із захищеною копією (пише лише адміністратор), а не в %TEMP%:
-    // інакше програма без прав могла б підмінити файл між записом і /Create.
+    // Put the XML next to the protected copy (only an administrator can write there), not in %TEMP%:
+    // otherwise an unprivileged program could swap the file between the write and /Create.
     let dir = exe.parent().map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
     let p = dir.join(format!("task_{}.xml", if at_logon { "auto" } else { "run" }));
     let mut bytes = vec![0xFF, 0xFE];
@@ -274,25 +274,25 @@ fn write_task(name: &str, exe: &Path, args: &str, at_logon: bool) -> bool {
     ok
 }
 
-/// Викликати з адмінського процесу: задача запуску на вимогу (і перенос старого автостарту).
+/// Call from the admin process: the on-demand launch task (and migration of the old autostart).
 pub fn ensure_tasks() {
     if !is_elevated() {
         return;
     }
     let Some(exe) = install_secure_copy() else {
-        // задачі, що досі запускають exe з папки, яку може змінити будь-хто, — прибрати
+        // tasks that still launch an exe from a folder anyone can modify — remove
         let secure = secure_exe_path();
         for name in [TASK, TASK_AUTO] {
             if task_command(name).is_some_and(|c| !same_dir(Path::new(&c), &secure)) {
                 let _ = schtasks(&["/Delete", "/TN", name, "/F"]);
-                log::warn!("задачу «{name}» видалено: вона запускала незахищений exe");
+                log::warn!("task '{name}' removed: it launched an unprotected exe");
             }
         }
-        log::warn!("задачі не оновлено — запуск проситиме права адміністратора");
+        log::warn!("tasks not updated — launch will ask for administrator rights");
         return;
     };
     let legacy_auto = migrate_legacy();
-    // стара задача з autostart_on.bat мала тригер входу — це й був автостарт
+    // the old task from autostart_on.bat had a logon trigger — that was the autostart
     let old_logon = legacy_auto || {
         let mut c = Command::new("schtasks.exe");
         c.args(["/Query", "/TN", TASK, "/XML"]);
@@ -301,42 +301,42 @@ pub fn ensure_tasks() {
         c.output().map(|o| String::from_utf8_lossy(&o.stdout).contains("LogonTrigger")).unwrap_or(false)
     };
     if write_task(TASK, &exe, "--from-task", false) {
-        log::info!("Задача «{TASK}» оновлена: наступні запуски — з правами адміністратора без запиту UAC");
+        log::info!("Task '{TASK}' updated: subsequent launches run with administrator rights without a UAC prompt");
     } else {
-        log::warn!("не вдалося створити задачу «{TASK}» — запуск проситиме права адміністратора");
+        log::warn!("failed to create task '{TASK}' — launch will ask for administrator rights");
     }
-    // старий автостарт через реєстр (без прав адміністратора) → задача
+    // old autostart via the registry (no administrator rights) → task
     #[cfg(windows)]
     if crate::ui::autostart_reg_get() || old_logon {
         crate::ui::autostart_reg_clear();
         let _ = set_autostart(true);
     } else if task_exists(TASK_AUTO) {
-        let _ = set_autostart(true); // перевести стару задачу на захищену копію
+        let _ = set_autostart(true); // move the old task to the protected copy
     }
 }
 
-/// Прибрати задачі й захищену копію під старою назвою «DS5 Bridge».
-/// true — під старою назвою був увімкнений автостарт (його треба перенести).
+/// Remove the tasks and protected copy under the old name "DS5 Bridge".
+/// true — autostart was enabled under the old name (it must be migrated).
 fn migrate_legacy() -> bool {
     let auto = task_exists(LEGACY_TASK_AUTO);
     for name in [LEGACY_TASK, LEGACY_TASK_AUTO] {
         if task_exists(name) && schtasks(&["/Delete", "/TN", name, "/F"]) {
-            log::info!("Задачу зі старою назвою «{name}» видалено");
+            log::info!("Task with the old name '{name}' removed");
         }
     }
     let dir = program_files().join(LEGACY_DIR);
     if dir.is_dir() {
         match std::fs::remove_dir_all(&dir) {
-            Ok(()) => log::info!("Стару захищену копію видалено: {}", dir.display()),
-            Err(e) => log::warn!("не вдалося видалити {}: {e}", dir.display()),
+            Ok(()) => log::info!("Old protected copy removed: {}", dir.display()),
+            Err(e) => log::warn!("failed to remove {}: {e}", dir.display()),
         }
     }
     auto
 }
 
-/// Прибрати все, що міст завів поза своєю папкою: задачі й захищену копію в Program Files.
-/// Викликає деінсталятор (`unwired.exe --uninstall`, з правами адміністратора).
-/// Код виходу: 0 — прибрано, 2 — немає прав адміністратора, 3 — міст ще працює.
+/// Remove everything the bridge created outside its folder: tasks and the protected copy in Program Files.
+/// Called by the uninstaller (`unwired.exe --uninstall`, with administrator rights).
+/// Exit code: 0 — removed, 2 — no administrator rights, 3 — the bridge is still running.
 pub fn uninstall() -> i32 {
     if instance_running() {
         return 3;
@@ -389,12 +389,12 @@ mod tests {
     fn installed_home_reads_home_txt() {
         let dir = std::env::temp_dir().join(format!("ds5_home_test_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        assert_eq!(installed_home(&dir), None, "без home.txt — exe у своїй папці");
+        assert_eq!(installed_home(&dir), None, "without home.txt — the exe is in its own folder");
         let target = std::env::temp_dir();
         std::fs::write(dir.join(HOME_FILE), format!("\u{feff}{}\r\n", target.display())).unwrap();
-        assert_eq!(installed_home(&dir), Some(target), "BOM і перенос рядка не заважають");
+        assert_eq!(installed_home(&dir), Some(target), "BOM and line break don't interfere");
         std::fs::write(dir.join(HOME_FILE), r"relative\path").unwrap();
-        assert_eq!(installed_home(&dir), None, "відносний шлях не приймаємо");
+        assert_eq!(installed_home(&dir), None, "relative path not accepted");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

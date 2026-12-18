@@ -1,5 +1,5 @@
-//! Сповіщення Windows (низький заряд тощо). Саму іконку в треї веде Tauri (app.rs);
-//! сповіщення показуємо через окрему тимчасову іконку з власного потоку.
+//! Windows notifications (low battery, etc.). The tray icon itself is managed by Tauri (app.rs);
+//! notifications are shown through a separate temporary icon from its own thread.
 
 use parking_lot::Mutex;
 use std::time::{Duration, Instant};
@@ -10,16 +10,16 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Сповіщення, які покаже потік сповіщень (заголовок, текст).
+/// Notifications for the notification thread to show (title, text).
 static NOTES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
-/// Показати сповіщення Windows (з будь-якого потоку). Без вікна (консоль) — нічого.
+/// Show a Windows notification (from any thread). Without a window (console) — nothing.
 pub fn notify(title: &str, text: &str) {
     NOTES.lock().push((title.into(), text.into()));
 }
 
-/// Сповіщення через окрему тимчасову іконку (tray-icon сповіщень не вміє): на 20 с з'являється
-/// значок-попередження, Windows показує сповіщення від його імені, потім значок прибираємо.
+/// Notification through a separate temporary icon (tray-icon cannot do notifications): for 20 s a
+/// warning icon appears, Windows shows the notification on its behalf, then we remove the icon.
 struct Balloon {
     hwnd: HWND,
     shown: Option<Instant>,
@@ -27,7 +27,7 @@ struct Balloon {
 
 impl Balloon {
     fn new() -> Balloon {
-        // невидиме вікно лише для повідомлень — Shell_NotifyIcon потрібен власник іконки
+        // invisible message-only window — Shell_NotifyIcon needs an icon owner
         let hwnd = unsafe {
             CreateWindowExW(
                 0,
@@ -45,7 +45,7 @@ impl Balloon {
             )
         };
         if hwnd.is_null() {
-            log::warn!("сповіщення: не вдалося створити вікно для сповіщень");
+            log::warn!("notification: failed to create the notification window");
         }
         Balloon { hwnd, shown: None }
     }
@@ -72,7 +72,7 @@ impl Balloon {
         d.dwInfoFlags = NIIF_WARNING;
         let op = if self.shown.is_some() { NIM_MODIFY } else { NIM_ADD };
         if unsafe { Shell_NotifyIconW(op, &d) } == 0 {
-            log::warn!("сповіщення: сповіщення не показано");
+            log::warn!("notification: notification not shown");
         }
         self.shown = Some(Instant::now());
     }
@@ -93,7 +93,7 @@ impl Drop for Balloon {
     }
 }
 
-/// Рядок у фіксований буфер UTF-16 з нулем у кінці (обрізаємо, якщо задовгий).
+/// String into a fixed UTF-16 buffer with a trailing zero (truncated if too long).
 fn copy_wide(dst: &mut [u16], s: &str) {
     let mut n = 0;
     for u in s.encode_utf16().take(dst.len() - 1) {
@@ -103,7 +103,7 @@ fn copy_wide(dst: &mut [u16], s: &str) {
     dst[n] = 0;
 }
 
-/// Потік сповіщень: забирає чергу раз на 250 мс, прибирає значок через 20 с.
+/// Notification thread: drains the queue every 250 ms, removes the icon after 20 s.
 pub fn start() {
     let _ = std::thread::Builder::new().name("notify".into()).spawn(|| {
         let mut balloon = Balloon::new();

@@ -1,11 +1,11 @@
-"""Порівняння двох записів хаптики (unwired.exe --measure <мітка>): по кожному тестовому
-сегменту — сила вібрації за акселерометром геймпада і рівень за мікрофоном, у дБ.
+"""Compares two haptics recordings (unwired.exe --measure <label>): for each test
+segment, the vibration strength from the controller's accelerometer and the mic level, in dB.
 
   python dev/haptics_compare.py logs/measure/usb2 logs/measure/bt3
 
-Акселерометр (250 Гц) — сам геймпад, тож не залежить від мікрофона: вібрація 150 Гц
-«складається» в смугу до 125 Гц, але її енергія враховується. Мікрофон — для частот вище.
-Різниця B − A по сегментах: близько 0 дБ — однаково; від'ємна — у B слабше.
+The accelerometer (250 Hz) is the controller itself, so it doesn't depend on the mic: 150 Hz vibration
+aliases into the band below 125 Hz, but its energy still counts. The mic covers higher frequencies.
+Difference B − A per segment: about 0 dB means the same; negative means weaker in B.
 """
 import csv
 import math
@@ -28,7 +28,7 @@ def load(dir_):
     segs = [(int(r['start_frame']), int(r['end_frame']), r['name']) for r in csv.DictReader(open(d / 'segments.csv', encoding='utf-8'))]
     play = [(int(r['host_us']) + int(r['est_latency_us']), int(r['frame'])) for r in csv.DictReader(open(d / 'play.csv'))]
     play = [p for p in play if p[1] > 0]
-    k_play, b_play = lin_fit([p[1] for p in play], [p[0] for p in play])  # кадр гри → host_us
+    k_play, b_play = lin_fit([p[1] for p in play], [p[0] for p in play])  # game frame → host_us
     imu = [(int(r['host_us']), int(r['ax']), int(r['ay']), int(r['az'])) for r in csv.DictReader(open(d / 'imu.csv'))]
     mic = None
     if (d / 'mic.wav').exists() and (d / 'mic_times.csv').exists():
@@ -44,9 +44,9 @@ def load(dir_):
             fl = struct.unpack(f'<{n}f', raw)
             x = list(fl[::ch])
         else:
-            raise SystemExit(f'mic.wav: {sw * 8}-бітний формат не підтримано')
+            raise SystemExit(f'mic.wav: {sw * 8}-bit format is not supported')
         mt = [(int(r['host_us']), int(r['frame'])) for r in csv.DictReader(open(d / 'mic_times.csv'))]
-        k_mic, b_mic = lin_fit([m[0] for m in mt], [m[1] for m in mt])  # host_us → кадр мікрофона
+        k_mic, b_mic = lin_fit([m[0] for m in mt], [m[1] for m in mt])  # host_us → mic frame
         mic = (x, sr, k_mic, b_mic)
     return segs, (k_play, b_play), imu, mic
 
@@ -66,7 +66,7 @@ def db(v):
 
 
 def imu_rms(imu, t0, t1):
-    """Сила вібрації: RMS відхилення |a| від середнього у вікні (одиниці акселерометра)."""
+    """Vibration strength: RMS deviation of |a| from its mean in the window (accelerometer units)."""
     vals = [math.sqrt(ax * ax + ay * ay + az * az) for t, ax, ay, az in imu if t0 <= t < t1]
     if len(vals) < 3:
         return 0.0
@@ -75,7 +75,7 @@ def imu_rms(imu, t0, t1):
 
 
 def find_sync_offset(segs, play, imu):
-    """Затримка до геймпада: де після сегмента sync акселерометр уперше «здригнувся»."""
+    """Delay to the controller: where the accelerometer first jolts after the sync segment."""
     k, b = play
     s0 = next(s for s in segs if s[2] == 'sync')
     t = k * s0[0] + b
@@ -98,7 +98,7 @@ def measure(dir_):
         mic_hp = hp(x, sr)
     for a_, b_, name in segs:
         t0 = k * a_ + b + off
-        t1 = k * b_ + b + off + 40_000  # +40 мс: «хвіст» актуатора
+        t1 = k * b_ + b + off + 40_000  # +40 ms: the actuator's tail
         key = name.split(' #')[0]
         v_imu = imu_rms(imu, t0, t1)
         v_mic = None
@@ -123,14 +123,14 @@ def main():
     A, B = sys.argv[1], sys.argv[2]
     ra, oa, na = measure(A)
     rb, ob, nb = measure(B)
-    print(f'A = {A}  (затримка до геймпада {oa / 1000:.0f} мс, шум акселерометра {db(na):.1f} дБ)')
-    print(f'B = {B}  (затримка до геймпада {ob / 1000:.0f} мс, шум акселерометра {db(nb):.1f} дБ)\n')
-    # нормування: усе відносно гучного кліку, щоб розташування мікрофона не заважало
+    print(f'A = {A}  (delay to controller {oa / 1000:.0f} ms, accelerometer noise {db(na):.1f} dB)')
+    print(f'B = {B}  (delay to controller {ob / 1000:.0f} ms, accelerometer noise {db(nb):.1f} dB)\n')
+    # normalisation: everything relative to the loud click, so the mic position doesn't matter
     ref = 'click150 -0dB'
     def rel(r, i):
         base = avg_db([v[i] for v in r.get(ref, [])])
         return {k: (avg_db([v[i] for v in vals]), base) for k, vals in r.items()}
-    print(f'{"сегмент":<18}{"акселерометр, дБ":^28}{"мікрофон, дБ (відн. кліку 0 дБ)":^36}')
+    print(f'{"segment":<18}{"accelerometer, dB":^28}{"mic, dB (click = 0 dB)":^36}')
     print(f'{"":<18}{"A":>8}{"B":>8}{"B−A":>9}   {"A":>9}{"B":>9}{"B−A":>9}')
     order = sorted(set(ra) & set(rb), key=lambda s: (s.split()[0].rstrip('0123456789'), float(''.join(c for c in s.split()[0] if c.isdigit()) or 0), s))
     rows = []
@@ -153,7 +153,7 @@ def main():
         w = csv.writer(f)
         w.writerow(['segment', 'imu_A_db', 'imu_B_db', 'imu_B_minus_A', 'mic_rel_A_db', 'mic_rel_B_db', 'mic_B_minus_A'])
         w.writerows(rows)
-    print(f'\nТаблиця: {out}')
+    print(f'\nTable: {out}')
 
 
 if __name__ == '__main__':

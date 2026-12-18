@@ -1,7 +1,7 @@
-//! USB/IP-сервер: віртуальний дротовий DualSense для Windows (клієнт — usbip-win2).
+//! USB/IP server: a virtual wired DualSense for Windows (client — usbip-win2).
 //!
-//! 4-канальна аудіокарта 48 кГц (канали 3–4 = хаптика), мікрофон і HID-геймпад.
-//! Дескриптори — як у дротового DualSense (за відкритим проєктом DS5Dongle).
+//! 4-channel 48 kHz sound card (channels 3–4 = haptics), microphone and HID controller.
+//! The descriptors match a wired DualSense (based on the open-source DS5Dongle project).
 
 use crate::bridge::Bridge;
 use log::{info, warn};
@@ -47,12 +47,12 @@ fn unhex(s: &str) -> Vec<u8> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
 }
 
-/// Експортовані пристрої: busid → міст контролера.
+/// Exported devices: busid → controller bridge.
 #[derive(Clone, Default)]
 pub struct Registry(Arc<Mutex<HashMap<String, Arc<Bridge>>>>, Arc<Mutex<HashMap<String, usize>>>);
 
 impl Registry {
-    /// Скільки з'єднань Windows зараз тримає з цим пристроєм.
+    /// How many connections Windows currently holds to this device.
     pub fn sessions(&self, busid: &str) -> usize {
         self.1.lock().get(busid).copied().unwrap_or(0)
     }
@@ -97,7 +97,7 @@ fn device_struct(busid: &str, persona: Persona) -> Vec<u8> {
             v.extend_from_slice(&VID.to_be_bytes());
             v.extend_from_slice(&PID.to_be_bytes());
             v.extend_from_slice(&BCD.to_be_bytes());
-            // клас/підклас/протокол пристрою, номер конфігурації, конфігурацій, інтерфейсів
+            // device class/subclass/protocol, configuration number, number of configurations, number of interfaces
             v.extend_from_slice(&[0, 0, 0, 1, 1, 4]);
         }
         Persona::Xbox360 => {
@@ -110,7 +110,7 @@ fn device_struct(busid: &str, persona: Persona) -> Vec<u8> {
     v
 }
 
-/// Інтерфейси для OP_REP_DEVLIST: (клас, підклас, протокол).
+/// Interfaces for OP_REP_DEVLIST: (class, subclass, protocol).
 fn interfaces(persona: Persona) -> &'static [(u8, u8, u8)] {
     match persona {
         Persona::DualSense => &[(1, 1, 0), (1, 2, 0), (1, 2, 0), (3, 0, 0)],
@@ -118,7 +118,7 @@ fn interfaces(persona: Persona) -> &'static [(u8, u8, u8)] {
     }
 }
 
-/// Сервер; живе весь час роботи моста. Помилка — порт зайнятий (міст уже запущений).
+/// The server; lives for as long as the bridge runs. Error — the port is busy (the bridge is already running).
 pub async fn serve(port: u16, reg: Registry) -> std::io::Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     tokio::spawn(async move {
@@ -180,18 +180,18 @@ async fn handle_client(mut sock: TcpStream, reg: Registry) -> std::io::Result<()
     let persona = bridge.persona();
     out.extend_from_slice(&device_struct(&busid, persona));
     sock.write_all(&out).await?;
-    info!("Windows підключила віртуальний пристрій: {} ({busid})", persona.name());
+    info!("Windows attached the virtual device: {} ({busid})", persona.name());
     bridge.stats.inc("usb_sessions");
     reg.session_delta(&busid, true);
     let r = Session::run(sock, bridge.clone()).await;
     reg.session_delta(&busid, false);
-    info!("Windows відключила віртуальний пристрій ({busid})");
+    info!("Windows detached the virtual device ({busid})");
     r
 }
 
 struct Session {
     bridge: Arc<Bridge>,
-    /// як Windows бачить пристрій у цій сесії (не міняється, доки сесія жива)
+    /// how Windows sees the device in this session (does not change while the session is alive)
     persona: Persona,
     out: mpsc::UnboundedSender<Vec<u8>>,
     pending_in: Arc<Mutex<VecDeque<u32>>>,
@@ -240,7 +240,7 @@ impl Session {
             alt: HashMap::new(),
             seen: HashSet::new(),
         };
-        // інпут від контролера → очікуючі HID IN URB
+        // input from the controller → pending HID IN URBs
         let deliver = {
             let b = bridge.clone();
             let pend = s.pending_in.clone();
@@ -309,7 +309,7 @@ impl Session {
                     let _ = self.out.send(v);
                 }
                 _ => {
-                    warn!("USB/IP: невідома команда {cmd}");
+                    warn!("USB/IP: unknown command {cmd}");
                     return Ok(());
                 }
             }
@@ -340,13 +340,13 @@ impl Session {
                 self.reply(seq, 0, &[], data.len() as i32);
             }
             _ => {
-                warn!("USB/IP: URB на невідомий ендпоінт ep={ep} dir={dir}");
+                warn!("USB/IP: URB to unknown endpoint ep={ep} dir={dir}");
                 self.reply(seq, EPIPE, &[], 0);
             }
         }
     }
 
-    /// Режим Xbox 360: керуючі запити, звіти геймпада (IN) і вібрація (OUT).
+    /// Xbox 360 mode: control requests, controller reports (IN) and rumble (OUT).
     fn on_submit_xbox(&mut self, seq: u32, dir: u32, ep: u32, setup: [u8; 8], data: Vec<u8>) {
         match (ep, dir) {
             (0, _) => self.control_xbox(seq, dir, setup, data),
@@ -363,7 +363,7 @@ impl Session {
                 self.reply(seq, 0, &[], data.len() as i32);
             }
             _ => {
-                warn!("USB/IP (Xbox): URB на невідомий ендпоінт ep={ep} dir={dir}");
+                warn!("USB/IP (Xbox): URB to unknown endpoint ep={ep} dir={dir}");
                 self.reply(seq, EPIPE, &[], 0);
             }
         }
@@ -403,12 +403,12 @@ impl Session {
             _ => {
                 status = EPIPE;
                 if self.seen.insert((bm, req, wv, wi)) {
-                    info!("  ?? (Xbox) невідомий запит bm={bm:#04x} req={req:#04x} wValue={wv:#06x} wIndex={wi:#06x} wLength={wl} -> STALL");
+                    info!("  ?? (Xbox) unknown request bm={bm:#04x} req={req:#04x} wValue={wv:#06x} wIndex={wi:#06x} wLength={wl} -> STALL");
                 }
             }
         }
         if req == 0x06 && status == 0 && self.seen.insert((bm, req, wv, wi)) {
-            info!("  GET_DESCRIPTOR {wv:#06x} (Xbox) -> {} байт", resp.len().min(wl));
+            info!("  GET_DESCRIPTOR {wv:#06x} (Xbox) -> {} bytes", resp.len().min(wl));
         }
         resp.truncate(wl);
         if dir == 1 {
@@ -428,7 +428,7 @@ impl Session {
             .collect()
     }
 
-    /// Справжній пристрій споживає 1 пакет за 1 мс — віддаємо URB назад у такому ж темпі.
+    /// A real device consumes 1 packet per 1 ms — we hand URBs back at the same pace.
     fn schedule(&self, seq: u32, at: Instant, msg: Vec<u8>) {
         self.timers.lock().insert(seq);
         let timers = self.timers.clone();
@@ -461,7 +461,7 @@ impl Session {
         self.schedule(seq, self.audio_clock, ret_submit(seq, 0, &[], total, npk, &out_iso, start_frame));
     }
 
-    /// Мікрофон: дані беремо в момент віддачі пакета — менша затримка.
+    /// Microphone: data is taken at the moment the packet is returned — lower latency.
     fn mic_in(&mut self, seq: u32, npk: i32, iso: &[u8], start_frame: i32) {
         let descs = Self::iso_descs(iso, npk);
         let now = Instant::now();
@@ -479,7 +479,7 @@ impl Session {
             let mut payload = Vec::new();
             let mut out_iso = Vec::new();
             for &(off, len) in &descs {
-                let n = (len.min(192) / 4) as usize; // стерео-кадрів (48 за 1 мс)
+                let n = (len.min(192) / 4) as usize; // stereo frames (48 per 1 ms)
                 let mono = b.take_mic(n);
                 let start = payload.len();
                 for v in mono {
@@ -505,7 +505,7 @@ impl Session {
         let wl = u16::from_le_bytes([setup[6], setup[7]]) as usize;
         let b = self.bridge.clone();
         if let Some((tr, t)) = crate::trace::get() {
-            // output-репорти й GET feature пишуть bridge.on_usb_output / get_feature_for_usb
+            // output reports and GET feature are written via bridge.on_usb_output / get_feature_for_usb
             let is_out = bm == 0x21 && req == 0x09 && wv >> 8 == 2;
             let is_get = bm == 0xA1 && req == 0x01 && wv >> 8 == 3;
             if !is_out && !is_get {
@@ -513,9 +513,9 @@ impl Session {
             }
         }
 
-        // --- запити, які обслуговує міст ---
+        // --- requests served by the bridge ---
         if bm == 0xA1 && req == 0x01 && wv >> 8 == 3 {
-            // GET_REPORT feature: асинхронно (може питати контролер наживо)
+            // GET_REPORT feature: asynchronous (may query the controller live)
             let out = self.out.clone();
             let rid = (wv & 0xFF) as u8;
             tokio::spawn(async move {
@@ -557,7 +557,7 @@ impl Session {
             }
         }
 
-        // --- стандартні запити ---
+        // --- standard requests ---
         let mut status = 0;
         let mut resp: Vec<u8> = vec![];
         match (bm, req) {
@@ -592,11 +592,11 @@ impl Session {
             (0x01, 0x0B) => {
                 self.alt.insert(wi, wv);
                 let name = match wi {
-                    1 => "динамік/хаптика (OUT)",
-                    2 => "мікрофон (IN)",
+                    1 => "speaker/haptics (OUT)",
+                    2 => "microphone (IN)",
                     _ => "?",
                 };
-                info!("  SET_INTERFACE {name}: alt {wv} ({})", if wv != 0 { "увімкнено" } else { "вимкнено" });
+                info!("  SET_INTERFACE {name}: alt {wv} ({})", if wv != 0 { "enabled" } else { "disabled" });
             }
             (0x81, 0x0A) => resp = vec![*self.alt.get(&wi).unwrap_or(&0) as u8],
             (0xA1, 0x01) => {
@@ -619,19 +619,19 @@ impl Session {
             (0x21, 0x01) => {}
             (0x22, 0x01) => {
                 if data.len() >= 3 {
-                    info!("  частота дискретизації: {} Гц (ep {wi:#x})", u32::from_le_bytes([data[0], data[1], data[2], 0]));
+                    info!("  sample rate: {} Hz (ep {wi:#x})", u32::from_le_bytes([data[0], data[1], data[2], 0]));
                 }
             }
             (0xA2, 0x81) => resp = vec![0x80, 0xBB, 0x00],
             _ => {
                 status = EPIPE;
                 if self.seen.insert((bm, req, wv, wi)) {
-                    info!("  ?? невідомий запит bm={bm:#04x} req={req:#04x} wValue={wv:#06x} wIndex={wi:#06x} wLength={wl} -> STALL");
+                    info!("  ?? unknown request bm={bm:#04x} req={req:#04x} wValue={wv:#06x} wIndex={wi:#06x} wLength={wl} -> STALL");
                 }
             }
         }
         if req == 0x06 && status == 0 && self.seen.insert((bm, req, wv, wi)) {
-            info!("  GET_DESCRIPTOR {wv:#06x} -> {} байт", resp.len().min(wl));
+            info!("  GET_DESCRIPTOR {wv:#06x} -> {} bytes", resp.len().min(wl));
         }
         resp.truncate(wl);
         if dir == 1 {
@@ -669,14 +669,14 @@ mod tests {
     fn config_descriptor_is_well_formed() {
         let cfg = unhex(CONFIG_DESC_HEX);
         assert_eq!(u16::from_le_bytes([cfg[2], cfg[3]]) as usize, cfg.len(), "wTotalLength");
-        // дескриптори йдуть впритул: сума bLength = вся довжина
+        // descriptors follow back to back: sum of bLength = total length
         let mut i = 0;
         while i < cfg.len() {
-            assert!(cfg[i] >= 2, "нульова/завелика довжина дескриптора на {i}");
+            assert!(cfg[i] >= 2, "zero/oversized descriptor length at {i}");
             i += cfg[i] as usize;
         }
         assert_eq!(i, cfg.len());
-        assert!(cfg.windows(HID_DESC.len()).any(|w| w == HID_DESC), "HID-дескриптор усередині конфігурації");
+        assert!(cfg.windows(HID_DESC.len()).any(|w| w == HID_DESC), "HID descriptor inside the configuration");
     }
 
     #[test]
@@ -699,7 +699,7 @@ mod tests {
         assert!(v[..256].starts_with(b"/sys/devices/unwired/1-3"));
         assert_eq!(&v[256..259], b"1-3");
         assert_eq!(u32::from_be_bytes(v[288..292].try_into().unwrap()), 1, "busnum");
-        assert_eq!(u32::from_be_bytes(v[292..296].try_into().unwrap()), 4, "devnum = порт + 1");
+        assert_eq!(u32::from_be_bytes(v[292..296].try_into().unwrap()), 4, "devnum = port + 1");
         assert_eq!(u16::from_be_bytes([v[300], v[301]]), VID);
         assert_eq!(u16::from_be_bytes([v[302], v[303]]), PID);
     }

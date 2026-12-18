@@ -1,8 +1,8 @@
-"""Генерує icons/icon.ico та icons/icon.png (логотип Unwired) без сторонніх бібліотек.
+"""Generates icons/icon.ico and icons/icon.png (the Unwired logo) with no third-party libraries.
 
-python icons/make_icon.py   (запускати з теки rust/)
-Малюнок: майже чорний скруглений квадрат і світла «U» з ніжками — той самий знак, що
-в шапці вікна (ui/app/index.html) і в docs/images/logo.svg.
+python icons/make_icon.py   (run from the rust/ folder)
+The picture: a near-black rounded square with a light U on feet, the same mark as
+in the window's title bar (ui/app/index.html) and in docs/images/logo.svg.
 """
 import struct
 import zlib
@@ -14,23 +14,23 @@ PAPER = (0xEE, 0xEA, 0xE2)
 
 
 def mark(mx: float, my: float, w: float) -> bool:
-    """Знак у координатах SVG 18×18: штрихи товщиною 2w, кінці «butt», як у SVG."""
-    if 3 <= my <= 9.5 and (abs(mx - 4) <= w or abs(mx - 14) <= w):  # стійки «U»
+    """The mark in 18×18 SVG coordinates: strokes 2w wide with butt ends, as in the SVG."""
+    if 3 <= my <= 9.5 and (abs(mx - 4) <= w or abs(mx - 14) <= w):  # the U's uprights
         return True
-    if my >= 9.5 and abs(((mx - 9) ** 2 + (my - 9.5) ** 2) ** 0.5 - 5) <= w:  # дно «U»
+    if my >= 9.5 and abs(((mx - 9) ** 2 + (my - 9.5) ** 2) ** 0.5 - 5) <= w:  # the U's bottom
         return True
-    return abs(my - 15.5) <= w and (1 <= mx <= 6 or 12 <= mx <= 17)  # ніжки
+    return abs(my - 15.5) <= w and (1 <= mx <= 6 or 12 <= mx <= 17)  # feet
 
 
 def render(n: int) -> bytes:
-    ss = 4  # згладжування: 4×4 вибірки на піксель
-    # на 16–32 px знак більший у квадраті й штрих товщий, щоб у треї не розсипався
+    ss = 4  # antialiasing: 4×4 samples per pixel
+    # at 16–32 px the mark is larger in the square and the stroke bolder, so it holds up in the tray
     small = n <= 32
     w = 1.25 if small else 1.1
     k3 = 4.1 if small else 3.0
     out = bytearray()
     for y in range(n):
-        out.append(0)  # PNG: фільтр рядка «none»
+        out.append(0)  # PNG: row filter 'none'
         for x in range(n):
             acc = [0.0, 0.0, 0.0, 0.0]
             for sy in range(ss):
@@ -43,7 +43,7 @@ def render(n: int) -> bytes:
                     d = ((fx - cx) ** 2 + (fy - cy) ** 2) ** 0.5
                     if d > r:
                         continue
-                    # як у logo.svg: translate(48 48) scale(3) translate(-9 -9.6); дрібні — scale(4.1)
+                    # as in logo.svg: translate(48 48) scale(3) translate(-9 -9.6); small sizes use scale(4.1)
                     c = PAPER if mark((fx - 48) / k3 + 9, (fy - 48) / k3 + 9.6, w) else (RULE if r - d < 96 / n else INK)
                     acc[0] += c[0]
                     acc[1] += c[1]

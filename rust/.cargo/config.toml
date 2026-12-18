@@ -1,4 +1,4 @@
-# audiopus_sys збирає вбудований libopus через CMake; CMake 4 відмовляється від його
-# старого cmake_minimum_required без цього прапорця.
+# audiopus_sys builds its bundled libopus with CMake; CMake 4 rejects its old
+# cmake_minimum_required without this flag.
 [env]
 CMAKE_POLICY_VERSION_MINIMUM = "3.5"

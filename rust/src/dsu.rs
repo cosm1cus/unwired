@@ -1,12 +1,12 @@
-//! DSU-сервер (протокол cemuhook, UDP 127.0.0.1:26760): кнопки, стіки, тачпад і, головне,
-//! гіроскоп/акселерометр для емуляторів, що вміють DSU (Cemu, Dolphin, Ryujinx-подібні, yuzu-подібні,
-//! Azahar). Потрібен, коли емулятор налаштовано на DSU або коли міст у режимі Xbox 360 (XInput не
-//! має каналу для руху). Вмикається в налаштуваннях; вимкнений — порту немає і роботи теж.
+//! DSU server (cemuhook protocol, UDP 127.0.0.1:26760): buttons, sticks, touchpad and, most importantly,
+//! gyroscope/accelerometer for emulators that support DSU (Cemu, Dolphin, Ryujinx-like, yuzu-like,
+//! Azahar). Needed when the emulator is configured for DSU or when the bridge is in Xbox 360 mode (XInput has
+//! no channel for motion). Enabled in settings; when disabled there is no port and no work either.
 //!
-//! Осі руху: DSU-клієнти чекають систему координат DS4. Перетворення відповідає конвенції Azahar, який
-//! зводить і DSU, і SDL до однієї системи (src/input_common/udp/client.cpp і sdl/sdl_impl.cpp):
-//! accel_dsu = −accel_sdl / g, gyro_dsu = (pitch, −yaw, −roll) у °/с, а SDL — це сирі осі
-//! DualSense після калібрування (SDL_hidapi_ps5.c).
+//! Motion axes: DSU clients expect the DS4 coordinate system. The conversion follows the convention of Azahar, which
+//! reduces both DSU and SDL to a single system (src/input_common/udp/client.cpp and sdl/sdl_impl.cpp):
+//! accel_dsu = −accel_sdl / g, gyro_dsu = (pitch, −yaw, −roll) in °/s, and SDL is the raw
+//! DualSense axes after calibration (SDL_hidapi_ps5.c).
 
 use crate::bridge::Bridge;
 use log::{info, warn};
@@ -19,27 +19,27 @@ const PROTOCOL: u16 = 1001;
 const MSG_VERSION: u32 = 0x10_0000;
 const MSG_PORTS: u32 = 0x10_0001;
 const MSG_PAD: u32 = 0x10_0002;
-/// Клієнт без запитів довше за це — відписуємо (вони повторюють запит раз на секунду).
+/// A client with no requests for longer than this is unsubscribed (they repeat the request once a second).
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
 
 const GYRO_RES_PER_DEGREE: f32 = 1024.0;
 const ACCEL_RES_PER_G: f32 = 8192.0;
 
-/// Калібрування з feature-звіту 0x05 (як у SDL): для кожної осі (зсув, множник).
+/// Calibration from feature report 0x05 (as in SDL): for each axis (offset, multiplier).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Calib {
     axes: [(f32, f32); 6],
 }
 
 impl Default for Calib {
-    /// Без калібрування — як SDL: сирі значення (гіроскоп ×64).
+    /// Without calibration — as in SDL: raw values (gyroscope ×64).
     fn default() -> Self {
         Calib { axes: [(0.0, 64.0), (0.0, 64.0), (0.0, 64.0), (0.0, 1.0), (0.0, 1.0), (0.0, 1.0)] }
     }
 }
 
 impl Calib {
-    /// З feature 0x05 (≥ 35 байт). Невалідне калібрування (бувають такі геймпади) — None.
+    /// From feature 0x05 (≥ 35 bytes). Invalid calibration (some controllers have it) — None.
     pub fn from_feature(f: &[u8]) -> Option<Calib> {
         if f.len() < 35 {
             return None;
@@ -70,7 +70,7 @@ impl Calib {
         (raw as f32 - bias) * sens
     }
 
-    /// (gyro у °/с, accel у g) в осях самого DualSense (як у SDL) з USB-інпуту (байти 16..27).
+    /// (gyro in °/s, accel in g) in the DualSense's own axes (as in SDL) from the USB input (bytes 16..27).
     pub fn calibrated(&self, d: &[u8]) -> ([f32; 3], [f32; 3]) {
         let r = |i: usize| i16::from_le_bytes([d[i], d[i + 1]]);
         let gyro = |k: usize| self.apply(k, r(16 + k * 2)) / GYRO_RES_PER_DEGREE;
@@ -78,20 +78,20 @@ impl Calib {
         ([gyro(0), gyro(1), gyro(2)], [accel(0), accel(1), accel(2)])
     }
 
-    /// (accel у g, gyro у °/с) у системі DSU.
+    /// (accel in g, gyro in °/s) in the DSU system.
     pub fn motion(&self, d: &[u8]) -> ([f32; 3], [f32; 3]) {
         let (g, a) = self.calibrated(d);
         ([-a[0], -a[1], -a[2]], [g[0], -g[1], -g[2]])
     }
 }
 
-/// Пакет сервера: заголовок (DSUS, версія, довжина, CRC, id) + тип + дані.
+/// Server packet: header (DSUS, version, length, CRC, id) + type + data.
 fn packet(server_id: u32, msg: u32, body: &[u8]) -> Vec<u8> {
     let mut p = Vec::with_capacity(20 + body.len());
     p.extend_from_slice(b"DSUS");
     p.extend_from_slice(&PROTOCOL.to_le_bytes());
     p.extend_from_slice(&((4 + body.len()) as u16).to_le_bytes());
-    p.extend_from_slice(&[0; 4]); // CRC — нижче
+    p.extend_from_slice(&[0; 4]); // CRC — below
     p.extend_from_slice(&server_id.to_le_bytes());
     p.extend_from_slice(&msg.to_le_bytes());
     p.extend_from_slice(body);
@@ -100,16 +100,16 @@ fn packet(server_id: u32, msg: u32, body: &[u8]) -> Vec<u8> {
     p
 }
 
-/// Стан слота для DSU.
+/// Slot state for DSU.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SlotInfo {
     pub connected: bool,
     pub mac: [u8; 6],
-    /// заряд (відсотки, заряджається)
+    /// battery (percent, charging)
     pub battery: Option<(u8, bool)>,
 }
 
-/// Спільні 11 байт опису слота (номер, стан, модель, тип зв'язку, MAC, батарея).
+/// Shared 11 bytes of slot description (number, state, model, connection type, MAC, battery).
 fn slot_header(slot: u8, s: &SlotInfo) -> [u8; 11] {
     let battery = match s.battery {
         None => 0x00,
@@ -124,9 +124,9 @@ fn slot_header(slot: u8, s: &SlotInfo) -> [u8; 11] {
     let mut h = [0u8; 11];
     h[0] = slot;
     if s.connected {
-        h[1] = 2; // підключено
-        h[2] = 2; // повний гіроскоп
-        h[3] = 2; // Bluetooth (так і є — до мосту геймпад іде по радіо)
+        h[1] = 2; // connected
+        h[2] = 2; // full gyroscope
+        h[3] = 2; // Bluetooth (which is true — the controller reaches the bridge over radio)
         h[4..10].copy_from_slice(&s.mac);
         h[10] = battery;
     }
@@ -145,7 +145,7 @@ fn port_packet(id: u32, slot: u8, s: &SlotInfo) -> Vec<u8> {
     packet(id, MSG_PORTS, &b)
 }
 
-/// Дані геймпада: `d` — USB-інпут DualSense (звіт 0x01, 64 байти).
+/// Controller data: `d` — DualSense USB input (report 0x01, 64 bytes).
 pub fn pad_packet(id: u32, slot: u8, s: &SlotInfo, counter: u32, d: &[u8], motion_us: u64, cal: &Calib) -> Vec<u8> {
     let mut b = Vec::with_capacity(80);
     b.extend_from_slice(&slot_header(slot, s));
@@ -165,8 +165,8 @@ pub fn pad_packet(id: u32, slot: u8, s: &SlotInfo, counter: u32, d: &[u8], motio
     b.push(bit(b1 & 0x04 != 0, 0x01) | bit(b1 & 0x08 != 0, 0x02) | bit(b1 & 0x01 != 0, 0x04) | bit(b1 & 0x02 != 0, 0x08)
         | bit(b0 & 0x80 != 0, 0x10) | bit(b0 & 0x40 != 0, 0x20) | bit(b0 & 0x20 != 0, 0x40) | bit(b0 & 0x10 != 0, 0x80));
     b.push(b2 & 0x01); // PS
-    b.push((b2 & 0x02 != 0) as u8); // натискання тачпада
-    b.extend_from_slice(&[d[1], 255 - d[2], d[3], 255 - d[4]]); // у DSU Y «вгору» — більше
+    b.push((b2 & 0x02 != 0) as u8); // touchpad press
+    b.extend_from_slice(&[d[1], 255 - d[2], d[3], 255 - d[4]]); // in DSU, Y "up" is larger
     let a = |c: bool| if c { 0xFF } else { 0 };
     b.extend_from_slice(&[a(left), a(down), a(right), a(up)]);
     b.extend_from_slice(&[a(b0 & 0x10 != 0), a(b0 & 0x20 != 0), a(b0 & 0x40 != 0), a(b0 & 0x80 != 0)]); // □ ✕ ○ △
@@ -188,7 +188,7 @@ pub fn pad_packet(id: u32, slot: u8, s: &SlotInfo, counter: u32, d: &[u8], motio
     packet(id, MSG_PAD, &b)
 }
 
-/// Запит клієнта: (тип, тіло) — None, якщо це не DSU-клієнт.
+/// Client request: (type, body) — None if this is not a DSU client.
 fn parse_request(p: &[u8]) -> Option<(u32, &[u8])> {
     if p.len() < 20 || &p[0..4] != b"DSUC" {
         return None;
@@ -196,7 +196,7 @@ fn parse_request(p: &[u8]) -> Option<(u32, &[u8])> {
     Some((u32::from_le_bytes([p[16], p[17], p[18], p[19]]), &p[20..]))
 }
 
-/// На які слоти підписався клієнт запитом PadData (прапорці: 0 — усі, 1 — за номером, 2 — за MAC).
+/// Which slots the client subscribed to with a PadData request (flags: 0 — all, 1 — by number, 2 — by MAC).
 fn subscription(body: &[u8], slots: &[SlotInfo]) -> [bool; 4] {
     let mut sub = [false; 4];
     let (flags, slot, mac) = match body {
@@ -216,7 +216,7 @@ struct Client {
     seen: Instant,
 }
 
-/// Лічильники одного слота: пакети й час руху (мітка геймпада в 1/3 мкс → мкс від старту).
+/// Counters of one slot: packets and motion time (controller timestamp in 1/3 µs → µs since start).
 #[derive(Default)]
 struct Motion {
     counter: u32,
@@ -224,17 +224,17 @@ struct Motion {
     us_x3: u64,
 }
 
-/// Сервер; живе, доки задачу не скасують (вимкнули в налаштуваннях).
+/// The server; lives until the task is cancelled (disabled in settings).
 pub async fn serve(bridges: Vec<Arc<Bridge>>) {
     let sock = match tokio::net::UdpSocket::bind(("127.0.0.1", PORT)).await {
         Ok(s) => s,
         Err(e) => {
-            warn!("DSU: порт {PORT} зайнятий ({e}) — може, працює DS4Windows або DSX");
+            warn!("DSU: port {PORT} is in use ({e}) — maybe DS4Windows or DSX is running");
             crate::ui::event(crate::ui::Kind::Warn, format!("Motion server (DSU): port {PORT} is busy — another app (DS4Windows, DSX…) already runs one."));
             return;
         }
     };
-    info!("DSU: сервер руху для емуляторів слухає 127.0.0.1:{PORT}");
+    info!("DSU: motion server for emulators listening on 127.0.0.1:{PORT}");
     let id = std::process::id() ^ 0x4453_5542;
     let mut clients: Vec<Client> = Vec::new();
     let mut motion: Vec<Motion> = bridges.iter().map(|_| Motion::default()).collect();
@@ -246,7 +246,7 @@ pub async fn serve(bridges: Vec<Arc<Bridge>>) {
         bridges
             .iter()
             .map(|b| match b.peer_addr() {
-                // у HCI байти адреси задом наперед; клієнти показують MAC у звичному порядку
+                // in HCI the address bytes are reversed; clients show the MAC in the usual order
                 Some(a) => {
                     let mut mac = a.0;
                     mac.reverse();
@@ -280,7 +280,7 @@ pub async fn serve(bridges: Vec<Arc<Bridge>>) {
                                 c.seen = Instant::now();
                             }
                             None => {
-                                info!("DSU: підключився клієнт {from}");
+                                info!("DSU: client {from} connected");
                                 clients.push(Client { addr: from, slots: sub, seen: Instant::now() });
                             }
                         }
@@ -291,7 +291,7 @@ pub async fn serve(bridges: Vec<Arc<Bridge>>) {
             _ = tick.tick(), if !clients.is_empty() => {
                 clients.retain(|c| {
                     let alive = c.seen.elapsed() < CLIENT_TIMEOUT;
-                    if !alive { info!("DSU: клієнт {} відключився", c.addr); }
+                    if !alive { info!("DSU: client {} disconnected", c.addr); }
                     alive
                 });
                 let slots = infos(&bridges);
@@ -303,7 +303,7 @@ pub async fn serve(bridges: Vec<Arc<Bridge>>) {
                     if d.len() < 64 {
                         continue;
                     }
-                    // нова вибірка датчиків? (мітка часу геймпада, байти 28..31)
+                    // new sensor sample? (controller timestamp, bytes 28..31)
                     let t = u32::from_le_bytes([d[28], d[29], d[30], d[31]]);
                     let m = &mut motion[i];
                     match m.last_tick {
@@ -321,7 +321,7 @@ pub async fn serve(bridges: Vec<Arc<Bridge>>) {
                         let _ = sock.send_to(&p, c.addr).await;
                     }
                 }
-                // геймпад перепідключився — калібрування перечитати
+                // controller reconnected — re-read the calibration
                 for (i, s) in slots.iter().enumerate() {
                     if !s.connected { cals[i] = None; motion[i].last_tick = None; }
                 }
@@ -334,7 +334,7 @@ pub async fn serve(bridges: Vec<Arc<Bridge>>) {
 mod tests {
     use super::*;
 
-    /// Feature 0x05 з реального геймпада (знято через hid.dll з віртуального DualSense).
+    /// Feature 0x05 from a real controller (captured via hid.dll from the virtual DualSense).
     fn real_calib() -> Vec<u8> {
         let v: [i16; 17] = [-2, -2, 2, 8779, -8784, 8844, -8850, 8955, -8947, 540, 540, 8166, -8200, 8305, -8133, 8179, -8173];
         let mut f = vec![0x05];
@@ -361,29 +361,29 @@ mod tests {
 
     #[test]
     fn calibration_from_real_controller_is_valid() {
-        let c = Calib::from_feature(&real_calib()).expect("валідне калібрування");
-        assert!((c.axes[0].1 / 64.0 - 1.0).abs() < 0.1, "чутливість гіроскопа ≈ 64: {:?}", c.axes[0]);
-        assert!(Calib::from_feature(&real_calib()[..20]).is_none(), "закороткий звіт");
+        let c = Calib::from_feature(&real_calib()).expect("valid calibration");
+        assert!((c.axes[0].1 / 64.0 - 1.0).abs() < 0.1, "gyroscope sensitivity ≈ 64: {:?}", c.axes[0]);
+        assert!(Calib::from_feature(&real_calib()[..20]).is_none(), "report too short");
         let mut bad = real_calib();
         bad[1..3].copy_from_slice(&5000i16.to_le_bytes());
-        assert!(Calib::from_feature(&bad).is_none(), "завеликий зсув — як у SDL, не довіряємо");
+        assert!(Calib::from_feature(&bad).is_none(), "offset too large — as in SDL, not trusted");
     }
 
     #[test]
     fn controller_flat_on_table_gives_minus_one_g_on_y() {
-        // так геймпад лежав на столі під час живого тесту (SDL показав ≈ (−0.2, 9.7, 1.8) м/с²)
+        // this is how the controller lay on the table during the live test (SDL showed ≈ (−0.2, 9.7, 1.8) m/s²)
         let c = Calib::from_feature(&real_calib()).unwrap();
         let (acc, gyr) = c.motion(&input([-2, -2, 2], [-180, 8130, 1480]));
-        assert!((acc[1] + 1.0).abs() < 0.05, "DSU: лежить рівно → accel Y ≈ −1 g, а не {acc:?}");
+        assert!((acc[1] + 1.0).abs() < 0.05, "DSU: lying flat → accel Y ≈ −1 g, not {acc:?}");
         assert!(acc[0].abs() < 0.1 && acc[2].abs() < 0.3);
-        assert!(gyr.iter().all(|g| g.abs() < 0.5), "у спокої гіроскоп ≈ 0: {gyr:?}");
+        assert!(gyr.iter().all(|g| g.abs() < 0.5), "at rest the gyroscope ≈ 0: {gyr:?}");
     }
 
     #[test]
     fn gyro_signs_follow_azahar_mapping() {
         let c = Calib::default();
         let (_, g) = c.motion(&input([1000, 1000, 1000], [0, 0, 0]));
-        assert!(g[0] > 0.0 && g[1] < 0.0 && g[2] < 0.0, "pitch як є, yaw і roll — з мінусом: {g:?}");
+        assert!(g[0] > 0.0 && g[1] < 0.0 && g[2] < 0.0, "pitch as is, yaw and roll negated: {g:?}");
     }
 
     #[test]
@@ -403,45 +403,45 @@ mod tests {
     fn pad_packet_layout() {
         let s = SlotInfo { connected: true, mac: [1, 2, 3, 4, 5, 6], battery: Some((55, false)) };
         let mut d = input([0; 3], [0, 8192, 0]);
-        d[8] = 0x20 | 0x00; // ✕ і хрестовина вгору
-        d[9] = 0x08; // R2 (кнопка)
-        d[6] = 200; // R2 (аналог)
+        d[8] = 0x20 | 0x00; // ✕ and D-pad up
+        d[9] = 0x08; // R2 (button)
+        d[6] = 200; // R2 (analog)
         d[10] = 0x01; // PS
-        d[2] = 0; // лівий стік до упору вгору
-        d[33] = 0x05; // палець на тачпаді, id 5
+        d[2] = 0; // left stick fully up
+        d[33] = 0x05; // finger on the touchpad, id 5
         d[34] = 0x34;
         d[35] = 0x12;
         d[36] = 0x56;
         let p = pad_packet(1, 0, &s, 9, &d, 123_456, &Calib::default());
-        assert_eq!(p.len(), 100, "PadData — завжди 100 байт");
+        assert_eq!(p.len(), 100, "PadData is always 100 bytes");
         let b = &p[20..];
-        assert_eq!(&b[0..4], &[0, 2, 2, 2], "слот 0, підключено, повний гіроскоп, Bluetooth");
+        assert_eq!(&b[0..4], &[0, 2, 2, 2], "slot 0, connected, full gyroscope, Bluetooth");
         assert_eq!(&b[4..10], &[1, 2, 3, 4, 5, 6]);
-        assert_eq!(b[10], 0x03, "55 % — «середній» заряд");
+        assert_eq!(b[10], 0x03, "55 % — 'medium' charge");
         assert_eq!(b[11], 1);
         assert_eq!(u32::from_le_bytes([b[12], b[13], b[14], b[15]]), 9);
-        assert_eq!(b[16], 0x10, "хрестовина вгору");
-        assert_eq!(b[17], 0x02 | 0x40, "R2 і ✕");
+        assert_eq!(b[16], 0x10, "D-pad up");
+        assert_eq!(b[17], 0x02 | 0x40, "R2 and ✕");
         assert_eq!(b[18], 1, "PS");
-        assert_eq!(b[21], 255, "стік угору → 255 у DSU");
-        assert_eq!(b[27], 0xFF, "аналог «вгору»");
-        assert_eq!(b[29], 0xFF, "аналог ✕");
-        assert_eq!(b[34], 200, "аналог R2");
-        assert_eq!((b[36], b[37]), (1, 5), "дотик активний, id 5");
+        assert_eq!(b[21], 255, "stick up → 255 in DSU");
+        assert_eq!(b[27], 0xFF, "analog 'up'");
+        assert_eq!(b[29], 0xFF, "analog ✕");
+        assert_eq!(b[34], 200, "analog R2");
+        assert_eq!((b[36], b[37]), (1, 5), "touch active, id 5");
         assert_eq!(u16::from_le_bytes([b[38], b[39]]), 0x234, "x");
         assert_eq!(u16::from_le_bytes([b[40], b[41]]), 0x561, "y");
-        assert_eq!(b[42], 0, "другого дотику немає");
+        assert_eq!(b[42], 0, "no second touch");
         assert_eq!(u64::from_le_bytes(b[48..56].try_into().unwrap()), 123_456);
         let ay = f32::from_le_bytes(b[60..64].try_into().unwrap());
-        assert!((ay + 1.0).abs() < 1e-3, "сирі 8192 по Y без калібрування = −1 g у DSU");
+        assert!((ay + 1.0).abs() < 1e-3, "raw 8192 on Y without calibration = −1 g in DSU");
     }
 
     #[test]
     fn subscriptions() {
         let slots = [SlotInfo { connected: true, mac: [9; 6], battery: None }, SlotInfo::default(), SlotInfo::default(), SlotInfo::default()];
-        assert_eq!(subscription(&[0, 0, 0, 0, 0, 0, 0, 0], &slots), [true; 4], "усі слоти");
-        assert_eq!(subscription(&[1, 2, 0, 0, 0, 0, 0, 0], &slots), [false, false, true, false], "за номером");
-        assert_eq!(subscription(&[2, 0, 9, 9, 9, 9, 9, 9], &slots), [true, false, false, false], "за MAC");
-        assert!(parse_request(b"DSUS0000000000000000").is_none(), "пакет сервера — не запит");
+        assert_eq!(subscription(&[0, 0, 0, 0, 0, 0, 0, 0], &slots), [true; 4], "all slots");
+        assert_eq!(subscription(&[1, 2, 0, 0, 0, 0, 0, 0], &slots), [false, false, true, false], "by number");
+        assert_eq!(subscription(&[2, 0, 9, 9, 9, 9, 9, 9], &slots), [true, false, false, false], "by MAC");
+        assert!(parse_request(b"DSUS0000000000000000").is_none(), "a server packet is not a request");
     }
 }

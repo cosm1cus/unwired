@@ -1,11 +1,11 @@
-//! Міст для одного контролера: BT DualSense ↔ віртуальний дротовий DualSense.
+//! Bridge for one controller: BT DualSense <-> virtual wired DualSense.
 //!
-//!   інпут BT 0x31            → USB інпут 0x01   (кнопки, стіки, гіро, тачпад)
-//!   USB output 0x02 від гри  → BT 0x31          (тригери, світло, rumble)
-//!   USB feature-запити       ↔ BT feature       (калібрування, MAC, прошивка)
-//!   USB-аудіо канали 3–4     → BT хаптика 3 кГц (HD-вібрація)
-//!   USB-аудіо канали 1–2     → Opus → динамік/навушники контролера
-//!   мікрофон контролера      → Opus → USB-мікрофон
+//!   BT input 0x31            → USB input 0x01   (buttons, sticks, gyro, touchpad)
+//!   USB output 0x02 from game → BT 0x31         (triggers, light, rumble)
+//!   USB feature requests     ↔ BT feature       (calibration, MAC, firmware)
+//!   USB audio channels 3–4   → BT haptics 3 kHz (HD vibration)
+//!   USB audio channels 1–2   → Opus → controller speaker/headphones
+//!   controller mic           → Opus → USB mic
 
 use crate::ds5::{self, crc_ok, seal, IN_SEED, OUT_SEED};
 use crate::host::Host;
@@ -18,15 +18,15 @@ use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, Notify};
 
 pub const FEATURES_AT_START: [u8; 4] = [0x05, 0x09, 0x20, 0x22];
-/// Адаптивна затримка (налаштування Latency = Auto): поки радіо везе лише хаптику — буфер 40
-/// і 1 кадр на пакет (затримка як по кабелю за заміром --haptics-ab); коли грає динамік або
-/// працює мікрофон геймпада — 64 і 2 кадри (під таким навантаженням лише це без пропусків).
+/// Adaptive latency (Latency = Auto setting): while the radio carries only haptics, buffer 40
+/// and 1 frame per packet (cable-like latency as measured with --haptics-ab); when the speaker or
+/// the controller mic is active, 64 and 2 frames (under that load only this runs without gaps).
 pub const ADAPTIVE_FAST: (u8, bool) = (40, true);
 pub const ADAPTIVE_SAFE: (u8, bool) = (64, false);
-/// SET_REPORT feature від гри/програм контролеру не пересилаємо: так DualSense перепаровують,
-/// пишуть його флеш і налаштування, а частина з них (напр. 0x08) по BT ще й рве зв'язок.
-/// Виняток — тестові команди 0x80 з цього списку (device, action): лише читання й тестовий
-/// тон динаміка. Нічого, що змінює геймпад надовго.
+/// We do not forward SET_REPORT feature from games/programs to the controller: this is how DualSense is re-paired,
+/// how its flash and settings are written, and some of them (e.g. 0x08) also drop the BT link.
+/// Exception: the 0x80 test commands from this list (device, action): read-only and a speaker test
+/// tone. Nothing that changes the controller permanently.
 const TEST_COMMAND_ALLOWLIST: [(u8, u8); 16] = [
     (0x01, 0x04), // READ_PCBAID
     (0x01, 0x09), // GET_MCU_UNIQUE_ID
@@ -36,26 +36,26 @@ const TEST_COMMAND_ALLOWLIST: [(u8, u8); 16] = [
     (0x01, 0x18), // READ_BATTERY_BARCODE
     (0x01, 0x1A), // READ_VCM_LEFT_BARCODE
     (0x01, 0x1C), // READ_VCM_RIGHT_BARCODE
-    (0x04, 0x03), // напруга батареї
-    (0x06, 0x02), // WAVEOUT_CTRL: тестовий тон 1 кГц (зникає після вимкнення)
+    (0x04, 0x03), // battery voltage
+    (0x06, 0x02), // WAVEOUT_CTRL: 1 kHz test tone (goes away after power-off)
     (0x06, 0x04), // BUILTIN_MIC_CALIB_DATA_VERIFY
-    (0x05, 0x02), // ідентифікатор тачпада
-    (0x05, 0x04), // версія прошивки тачпада
-    (0x07, 0x25), // інформація про мотори тригерів
+    (0x05, 0x02), // touchpad ID
+    (0x05, 0x04), // touchpad firmware version
+    (0x07, 0x25), // trigger motor info
     (0x09, 0x02), // READ_BDADR
-    (0x70, 0x01), // телеметрія (лічильники)
+    (0x70, 0x01), // telemetry (counters)
 ];
-/// Feature-звіти, у яких по BT останні 4 байти — CRC (по кабелю там нулі).
+/// Feature reports whose last 4 bytes over BT are a CRC (zeros over the cable).
 const FEATURE_CRC_TRAILER: [u8; 5] = [0x05, 0x09, 0x0B, 0x20, 0x22];
-/// 0x0B по кабелю — 17 байтів; по BT далі йде ключ сполучення, його програмам не віддаємо.
+/// 0x0B is 17 bytes over the cable; over BT the pairing key follows, which we do not hand to programs.
 const FEATURE_0B_WIRED_LEN: usize = 17;
 
-const HAPTIC_DECIM: usize = 16; // 48 кГц → 3 кГц
-pub const FRAME_BYTES: usize = 64; // 32 стерео-семпли int8
-pub const HAPTIC_PERIOD: Duration = Duration::from_micros(21_333); // 2 кадри
+const HAPTIC_DECIM: usize = 16; // 48 kHz → 3 kHz
+pub const FRAME_BYTES: usize = 64; // 32 stereo int8 samples
+pub const HAPTIC_PERIOD: Duration = Duration::from_micros(21_333); // 2 frames
 const AUDIO_MAX_QUEUE: usize = 6;
 const AUDIO_TRIM_TO: usize = 3;
-const BLOCK_FRAMES: usize = 512; // кадрів USB-аудіо на кадр хаптики/динаміка (10.67 мс)
+const BLOCK_FRAMES: usize = 512; // USB audio frames per haptics/speaker frame (10.67 ms)
 const OPUS_FRAMES: usize = 480;
 const OPUS_BYTES: usize = 200;
 const MIC_OPUS_BYTES: usize = 71;
@@ -63,7 +63,7 @@ const MIC_PREBUFFER: usize = 20 * 48;
 const MIC_MAX: usize = 100 * 48;
 const MIC_TRIM_TO: usize = 40 * 48;
 
-/// Затримка за секунду: середня й максимальна, мкс.
+/// Latency per second: average and maximum, µs.
 #[derive(Default, Clone, Copy)]
 pub struct Lat {
     sum: u64,
@@ -83,7 +83,7 @@ impl Lat {
     pub fn max_ms(&self) -> Option<f32> {
         (self.n > 0).then(|| self.max as f32 / 1000.0)
     }
-    /// "сер/макс" у мс або "-"
+    /// "avg/max" in ms or "-"
     pub fn show(&self) -> String {
         if self.n == 0 {
             return "-".into();
@@ -92,21 +92,21 @@ impl Lat {
     }
 }
 
-/// Як перетворювати хаптику 48 кГц → 3 кГц.
+/// How to convert 48 kHz haptics → 3 kHz.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HapticResample {
-    /// фільтр низьких частот (windowed-sinc, зріз ~1.35 кГц), потім кожен 16-й семпл
+    /// low-pass filter (windowed-sinc, cutoff ~1.35 kHz), then every 16th sample
     Fir,
-    /// гостріший фільтр (Kaiser, 385 відводів): пропускає до ~1.25 кГц, ріже від ~1.75 кГц
+    /// sharper filter (Kaiser, 385 taps): passes up to ~1.25 kHz, cuts from ~1.75 kHz
     FirSharp,
-    /// кожен 16-й семпл без фільтра (як DS5Dongle)
+    /// every 16th sample without a filter (as DS5Dongle does)
     Point,
-    /// середнє по 16 семплах
+    /// average over 16 samples
     Box,
 }
 
-const FIR_TAPS: usize = 193; // 4 мс при 48 кГц
-const FIR2_TAPS: usize = 385; // 8 мс при 48 кГц
+const FIR_TAPS: usize = 193; // 4 ms at 48 kHz
+const FIR2_TAPS: usize = 385; // 8 ms at 48 kHz
 const HIST: usize = FIR2_TAPS - 1;
 
 fn bessel_i0(x: f64) -> f64 {
@@ -157,7 +157,7 @@ pub enum TestSignal {
     HapticRight,
     HapticSweep,
     Speaker,
-    /// короткі «клацання» обома руками: сигнал увімкнення/вимкнення режиму ПК
+    /// short "clicks" with both hands: the signal to turn PC control on/off
     Ticks(u8),
 }
 
@@ -194,30 +194,30 @@ struct Audio {
     silent_opus: Vec<u8>,
     spk_streaming: bool,
     last_audio_send: Option<Instant>,
-    /// прив'язка до звуку Windows: коли наступна відправка; запас (мс) останніх пакетів
+    /// tied to Windows audio: when the next send is due; margin (ms) of the latest packets
     lock_next: Option<Instant>,
     slack: VecDeque<f32>,
     lock_sent: u64,
-    /// Auto: зараз шлемо повні пакети (з Opus); коли востаннє на динаміку був звук
+    /// Auto: we are currently sending full packets (with Opus); when the speaker last had sound
     spk_on: bool,
     spk_last: Option<Instant>,
     h_pkt_counter: u8,
     mic_fifo: VecDeque<i16>,
     mic_started: bool,
-    /// Windows тримає аудіовихід DualSense відкритим (SET_INTERFACE alt 1)
+    /// Windows keeps the DualSense audio output open (SET_INTERFACE alt 1)
     stream_on: bool,
-    burst: Option<(u32, i32, u8)>, // (блоків, пік від гри, пік на геймпад) поточного імпульсу
+    burst: Option<(u32, i32, u8)>, // (blocks, peak from the game, peak sent to the controller) of the current pulse
     bursts_logged: u32,
-    /// історія каналів 3–4 для FIR (останні FIR_TAPS кадрів)
+    /// history of channels 3–4 for the FIR (last FIR_TAPS frames)
     hist: Vec<(f32, f32)>,
     fir: Vec<f32>,
     fir2: Vec<f32>,
-    /// Запис хаптики: (USB 48 кГц s16 2 канали, BT 3 кГц s8 2 канали, лишилось хвоста блоків)
+    /// Haptics recording: (USB 48 kHz s16 2 channels, BT 3 kHz s8 2 channels, tail blocks left)
     dump: Option<(std::fs::File, std::fs::File, u32, usize)>,
-    /// Тестовий сигнал з UI: 48 кГц, 4 канали (динамік L/R, хаптика L/R) — домішується до звуку
-    /// від гри або, коли Windows аудіовихід не відкрила, подається замість нього.
+    /// Test signal from the UI: 48 kHz, 4 channels (speaker L/R, haptics L/R); mixed into the sound
+    /// from the game or, when Windows has not opened the audio output, played instead of it.
     test: VecDeque<[i16; 4]>,
-    /// у тестовому сигналі є звук на динамік
+    /// the test signal contains speaker sound
     test_spk: bool,
 }
 
@@ -230,7 +230,7 @@ struct State {
     pending_output: Option<Vec<u8>>,
     last_game_output: Option<Vec<u8>>,
     last_forward: Option<Instant>,
-    /// коли востаннє переслали дозволену тестову команду 0x80
+    /// when the allowed 0x80 test command was last forwarded
     last_test_cmd: Option<Instant>,
     headphones: bool,
     spk_mute: bool,
@@ -251,37 +251,37 @@ pub struct Bridge {
     pub stats: Stats,
     in_lat: Mutex<Lat>,
     au_lat: Mutex<Lat>,
-    /// сила хаптики (f32 у бітах; 1.0 = як по кабелю)
+    /// haptics strength (f32 as bits; 1.0 = same as over the cable)
     gain: std::sync::atomic::AtomicU32,
-    /// довжина буфера геймпада (поле в кожному аудіопакеті); міняється «на льоту»
+    /// controller buffer length (a field in every audio packet); changes on the fly
     buf: std::sync::atomic::AtomicU8,
-    /// Не слати звук на динамік/навушники геймпада (лише хаптика, пакети 0x32)
+    /// Do not send sound to the controller speaker/headphones (haptics only, 0x32 packets)
     pub no_speaker: std::sync::atomic::AtomicBool,
     pub resample: Mutex<HapticResample>,
-    /// Перемикач «фільтр хаптики» в стані геймпада (SetStateData: flag1 біт 5, байт 39 біт 0)
+    /// "Haptics filter" switch in the controller state (SetStateData: flag1 bit 5, byte 39 bit 0)
     pub haptic_lpf: Mutex<Option<bool>>,
-    /// Скільки пар блоків (по 10.67 мс) набрати перед стартом потоку (запас від заїкань)
+    /// How many block pairs (10.67 ms each) to collect before starting the stream (margin against stutter)
     pub jitter: std::sync::atomic::AtomicUsize,
-    /// відправляти аудіопакет одразу, щойно в черзі назбиралось кадрів на пакет (а не за таймером)
+    /// send an audio packet as soon as the queue holds enough frames for one packet (not on a timer)
     pub on_ready: std::sync::atomic::AtomicBool,
-    /// відправляти за розкладом, прив'язаним до приходу звуку від Windows
+    /// send on a schedule tied to the arrival of sound from Windows
     pub sync: std::sync::atomic::AtomicBool,
-    /// «Quiet haptics»: подію, яка в 8 бітах округлилась би до нуля, шлемо з силою 1 з 127
+    /// «Quiet haptics»: an event that would round to zero in 8 bits is sent with strength 1 of 127
     pub quiet_floor: std::sync::atomic::AtomicBool,
-    /// звук на динамік лише коли він є: у тиші — пакети лише з хаптикою (втричі менше ефіру)
+    /// speaker sound only when there is some: in silence, haptics-only packets (three times less airtime)
     pub spk_auto: std::sync::atomic::AtomicBool,
-    /// Один кадр на пакет (кожні 10.67 мс) замість двох (кожні 21.33 мс)
+    /// One frame per packet (every 10.67 ms) instead of two (every 21.33 ms)
     pub single: std::sync::atomic::AtomicBool,
-    /// адаптивна затримка: буфер і кадри на пакет — за навантаженням радіо (ADAPTIVE_*)
+    /// adaptive latency: buffer and frames per packet depend on radio load (ADAPTIVE_*)
     adaptive: std::sync::atomic::AtomicBool,
-    /// режим керування ПК (мишка з геймпада)
+    /// PC control mode (mouse from the controller)
     pub pc: Mutex<crate::pcmode::PcState>,
-    /// PS ×3 — вимкнути геймпад (налаштування «Turn off with PS × 3»)
+    /// PS ×3 turns the controller off ("Turn off with PS × 3" setting)
     pub ps_off: std::sync::atomic::AtomicBool,
     triple: Mutex<crate::pcmode::TripleTap>,
-    /// номер гравця для повідомлень (1, 2…)
+    /// player number for messages (1, 2…)
     pub player: std::sync::atomic::AtomicU8,
-    /// як Windows бачить цей геймпад (xbox::Persona); міняється лише між USB-сесіями
+    /// how Windows sees this controller (xbox::Persona); changes only between USB sessions
     persona: std::sync::atomic::AtomicU8,
     t0: Instant,
     notes: Mutex<u32>,
@@ -373,14 +373,14 @@ impl Bridge {
         })
     }
 
-    /// Записувати хаптику у файли (для аналізу): імпульси + 3 блоки після кожного, до 8 МБ.
+    /// Record haptics to files (for analysis): pulses + 3 blocks after each, up to 8 MB.
     pub fn enable_haptics_dump(&self, dir: &std::path::Path) {
         let _ = std::fs::create_dir_all(dir);
         let a = std::fs::File::create(dir.join("haptics_usb_48k_s16le_2ch.raw"));
         let b = std::fs::File::create(dir.join("haptics_bt_3k_s8_2ch.raw"));
         if let (Ok(a), Ok(b)) = (a, b) {
             self.au.lock().dump = Some((a, b, 0, 0));
-            info!("Запис хаптики: logs\\haptics_*.raw");
+            info!("Haptics recording: logs\\haptics_*.raw");
         }
     }
 
@@ -388,13 +388,13 @@ impl Bridge {
         self.au.lock().enc.is_some()
     }
 
-    // ------------------------------------------------------------------ BT-лінк
+    // ------------------------------------------------------------------ BT link
     pub fn attach_link(&self, host: Host, handle: u16) {
         *self.link.lock() = Some((host, handle));
     }
     pub fn detach_link(&self) {
         {
-            // обрив посеред режиму ПК — не лишати затиснутих кнопок миші й клавіш
+            // link dropped in the middle of PC control: do not leave mouse buttons and keys held down
             let mut pc = self.pc.lock();
             pc.release_all();
             pc.active = false;
@@ -405,13 +405,13 @@ impl Bridge {
     fn link(&self) -> Option<(Host, u16)> {
         self.link.lock().clone()
     }
-    /// Адреса підключеного геймпада.
+    /// Address of the connected controller.
     pub fn peer_addr(&self) -> Option<crate::hci::Addr> {
         let (h, hd) = self.link()?;
         h.connection(hd).map(|c| c.0)
     }
 
-    /// Feature-звіт з кешу (його зчитано з геймпада при підключенні).
+    /// Feature report from the cache (read from the controller on connect).
     pub fn feature(&self, rid: u8) -> Option<Vec<u8>> {
         self.st.lock().features.get(&rid).cloned()
     }
@@ -443,10 +443,10 @@ impl Bridge {
         }
         let report = &pdu[1..];
         if report[1] & 0x02 != 0 {
-            // діагностика: перші пакети мікрофона після ввімкнення — розмір і заголовок
+            // diagnostics: the first mic packets after enabling: size and header
             {
                 let mut st = self.st.lock();
-                // байт 3 — лічильник пакетів мікрофона: пропуски = втрачені пакети
+                // byte 3 is the mic packet counter: gaps = lost packets
                 if pdu.len() > 3 {
                     let seq = pdu[3];
                     if let Some(prev) = st.mic_seq {
@@ -460,10 +460,10 @@ impl Bridge {
                 if st.mic_dbg < 12 {
                     st.mic_dbg += 1;
                     let n = pdu.len().min(12);
-                    info!("  [мік-пакет] {} байт: {:02x?} … хвіст {:02x?}", pdu.len(), &pdu[..n], &pdu[pdu.len().saturating_sub(6)..]);
+                    info!("  [mic packet] {} bytes: {:02x?} … tail {:02x?}", pdu.len(), &pdu[..n], &pdu[pdu.len().saturating_sub(6)..]);
                 }
             }
-            // у цьому пакеті Opus-кадр мікрофона
+            // this packet carries a mic Opus frame
             if pdu.len() >= 4 + MIC_OPUS_BYTES {
                 self.on_mic_packet(&pdu[4..4 + MIC_OPUS_BYTES]);
             }
@@ -482,7 +482,7 @@ impl Bridge {
             let mut st = self.st.lock();
             if hp != st.headphones {
                 st.headphones = hp;
-                info!("  навушники {}", if hp { "підключено" } else { "відключено" });
+                info!("  headphones {}", if hp { "connected" } else { "disconnected" });
             }
             st.latest_input = Some(input.clone());
             st.input_t = Instant::now();
@@ -494,7 +494,7 @@ impl Bridge {
         let toggled = self.pc.lock().process(&input);
         if let Some(on) = toggled {
             let p = self.player.load(std::sync::atomic::Ordering::Relaxed);
-            info!("P{p}: керування ПК {}", if on { "увімкнено" } else { "вимкнено" });
+            info!("P{p}: PC control {}", if on { "on" } else { "off" });
             crate::ui::event(
                 crate::ui::Kind::Info,
                 if on {
@@ -508,20 +508,20 @@ impl Bridge {
         self.input_notify.notify_one();
     }
 
-    /// PS ×3: коротке клацання на підтвердження, потім розриваємо зв'язок — DualSense вимикається.
+    /// PS ×3: a short click as confirmation, then drop the link; the DualSense powers off.
     fn power_off_by_gesture(&self) {
         let p = self.player.load(std::sync::atomic::Ordering::Relaxed);
-        info!("P{p}: PS ×3 — вимикаю геймпад");
+        info!("P{p}: PS ×3: turning the controller off");
         crate::ui::event(crate::ui::Kind::Info, format!("P{p}: PS pressed 3 times — turning the controller off."));
         self.play_test(TestSignal::Ticks(1));
         let (Some((h, hd)), Ok(rt)) = (self.link(), tokio::runtime::Handle::try_current()) else { return };
         rt.spawn(async move {
-            tokio::time::sleep(Duration::from_millis(250)).await; // щоб клацання встигло
+            tokio::time::sleep(Duration::from_millis(250)).await; // so the click has time to play
             h.disconnect(hd, 0x13).await;
         });
     }
 
-    /// Найсвіжіший інпут для USB (і знімає позначку «свіжий»).
+    /// Latest input for USB (and clears the "fresh" mark).
     pub fn take_input(&self, only_fresh: bool) -> Option<Vec<u8>> {
         let mut st = self.st.lock();
         if only_fresh && !st.fresh {
@@ -570,8 +570,8 @@ impl Bridge {
     pub async fn get_feature_for_usb(&self, rid: u8, wlen: usize) -> Vec<u8> {
         self.stats.inc("usb_get_feature");
         if rid == 0x81 {
-            // Відповідь на тестову команду. Якщо команди не було — як кабельний геймпад:
-            // 0x81 і нулі, одразу, без запиту по радіо.
+            // Reply to a test command. If there was no command: like a wired controller,
+            // 0x81 and zeros, immediately, without a radio request.
             let pending = self.st.lock().last_test_cmd.map(|t| t.elapsed() < Duration::from_secs(2)).unwrap_or(false);
             if !pending {
                 let mut d = vec![0u8; 64];
@@ -611,18 +611,18 @@ impl Bridge {
             self.stats.inc("usb_set_feature_skipped");
             if self.stats.get("usb_set_feature_skipped") <= 5 {
                 if data[0] == 0x80 {
-                    info!("  програма надіслала тестову команду 0x80 {:02x}/{:02x} — НЕ пересилаю (не з безпечного списку)", data[1], data[2]);
+                    info!("  program sent test command 0x80 {:02x}/{:02x}: NOT forwarding (not on the safe list)", data[1], data[2]);
                 } else {
-                    info!("  програма надіслала feature {:#04x} ({} байт) — НЕ пересилаю", data[0], data.len());
+                    info!("  program sent feature {:#04x} ({} bytes): NOT forwarding", data[0], data.len());
                 }
             }
             return;
         }
         self.st.lock().last_test_cmd = Some(Instant::now());
-        info!("  тестова команда 0x80 {:02x}/{:02x} → контролер", data[1], data[2]);
+        info!("  test command 0x80 {:02x}/{:02x} → controller", data[1], data[2]);
         let mut body = vec![0x53];
         body.extend_from_slice(data);
-        // CRC рахується по [0x53] + дані без останніх 4 байтів
+        // the CRC is computed over [0x53] + data without the last 4 bytes
         let n = body.len() - 4;
         let c = ds5::crc32(0x53, &body[1..n]);
         body[n..].copy_from_slice(&c.to_le_bytes());
@@ -643,8 +643,8 @@ impl Bridge {
             return;
         }
         self.stats.inc("usb_out");
-        // Steam та деякі ігри шлють ~100 однакових output-репортів на секунду. Незмінені
-        // пересилаємо не частіше ніж раз на 500 мс — ефір лишається для хаптики.
+        // Steam and some games send ~100 identical output reports per second. Unchanged ones
+        // are forwarded at most once per 500 ms, leaving the airtime for haptics.
         {
             let mut st = self.st.lock();
             let same = st.last_game_output.as_deref() == Some(data);
@@ -667,7 +667,7 @@ impl Bridge {
             st.pending_output = Some(r);
         }
         if self.stats.get("usb_out") <= 3 {
-            info!("  гра → контролер output: {:02x?} …", &data[..data.len().min(12)]);
+            info!("  game → controller output: {:02x?} …", &data[..data.len().min(12)]);
         }
         self.flush_output();
     }
@@ -692,8 +692,8 @@ impl Bridge {
         }
     }
 
-    /// Після перепідключення: повертаємо стан від гри або ставимо синій лайтбар.
-    /// Після перепідключення: повертаємо стан від гри або ставимо колір і номер гравця.
+    /// After a reconnect: restore the state from the game or set a blue light bar.
+    /// After a reconnect: restore the state from the game or set the color and player number.
     pub fn restore_output_player(&self, rgb: (u8, u8, u8), leds: u8) {
         let last = {
             let mut st = self.st.lock();
@@ -716,12 +716,12 @@ impl Bridge {
         self.persona.store(p.to_u8(), std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Вібрація від гри в режимі Xbox 360 → вібрація DualSense (через звичайний шлях output-звітів).
+    /// Rumble from the game in Xbox 360 mode → DualSense vibration (through the normal output-report path).
     pub fn set_rumble(&self, large: u8, small: u8) {
         self.on_usb_output(&crate::xbox::dualsense_rumble_report(large, small));
     }
 
-    /// Заряд батареї: (відсотки, заряджається) з останнього інпуту.
+    /// Battery charge: (percent, charging) from the latest input.
     pub fn battery(&self) -> Option<(u8, bool)> {
         let st = self.st.lock();
         let inp = st.latest_input.as_ref()?;
@@ -732,7 +732,7 @@ impl Bridge {
     pub fn restore_output(&self) {
         let last = {
             let mut st = self.st.lock();
-            st.last_forward = None; // після перепідключення — переслати обов'язково
+            st.last_forward = None; // after a reconnect: must forward
             st.last_game_output.clone()
         };
         match last {
@@ -749,7 +749,7 @@ impl Bridge {
         self.send_raw(&ds5::lightbar_report(seq, rgb, leds, false));
     }
 
-    // ------------------------------------------------------------------ стан контролера
+    // ------------------------------------------------------------------ controller state
     fn send_state(&self, f0: u8, f1: u8, fields: &[(usize, u8)]) {
         let mut r = vec![0u8; 78];
         r[0] = 0x31;
@@ -764,8 +764,8 @@ impl Bridge {
         self.send_raw(&r);
     }
 
-    /// Гучність і mute динаміка/навушників — як робить PS5: через стан контролера
-    /// (Windows-повзунок −60…0 дБ → 40…100).
+    /// Speaker/headphones volume and mute: the way the PS5 does it, through the controller state
+    /// (Windows slider −60…0 dB → 40…100).
     pub fn apply_audio_state(&self) {
         let (vol, bits) = {
             let st = self.st.lock();
@@ -774,7 +774,7 @@ impl Bridge {
             (v, bits)
         };
         // AllowHeadphoneVolume | AllowSpeakerVolume | AllowAudioControl; AllowAudioMute;
-        // MicSelect=авто + NoiseCancelEnable (без нього динамік тихіший)
+        // MicSelect=auto + NoiseCancelEnable (without it the speaker is quieter)
         match *self.haptic_lpf.lock() {
             Some(on) => self.send_state(
                 0x10 | 0x20 | 0x80,
@@ -820,7 +820,7 @@ impl Bridge {
         self.st.lock().vol.get(&(unit, cs)).copied().unwrap_or(0)
     }
 
-    // ------------------------------------------------------------------ мікрофон
+    // ------------------------------------------------------------------ mic
     pub fn mic_active(&self) -> bool {
         self.st.lock().mic_active
     }
@@ -851,7 +851,7 @@ impl Bridge {
             au.mic_fifo.clear();
             au.mic_started = false;
         }
-        info!("  мікрофон контролера: {}", if on { "увімкнено" } else { "вимкнено" });
+        info!("  controller mic: {}", if on { "on" } else { "off" });
         self.send_mic_state();
     }
 
@@ -883,7 +883,7 @@ impl Bridge {
         }
     }
 
-    /// `n` моно-семплів для USB; тиша, поки буфер не набрався.
+    /// `n` mono samples for USB; silence until the buffer has filled.
     pub fn take_mic(&self, n: usize) -> Vec<i16> {
         let mut au = self.au.lock();
         if !au.mic_started {
@@ -900,7 +900,7 @@ impl Bridge {
         au.mic_fifo.drain(..n).collect()
     }
 
-    // ------------------------------------------------------------------ аудіо → хаптика/динамік
+    // ------------------------------------------------------------------ audio → haptics/speaker
     pub fn feed_audio(&self, pkt: &[u8]) {
         if let Some((tr, t)) = crate::trace::get() {
             tr.audio(t, pkt);
@@ -928,10 +928,10 @@ impl Bridge {
     }
 
     fn process_block(&self, au: &mut Audio, v: &[i16]) {
-        // хаптика: канали 3–4, 48 кГц → 3 кГц (кожен 16-й кадр). За замовчуванням (Authentic) —
-        // БЕЗ фільтра, як сам дротовий DualSense: він теж бере 3 кГц без фільтра (заміри DS5Dongle,
-        // A/B за акселерометром — різниця ~1.5 дБ), тож вище 1.5 кГц «складається» в «зернистість».
-        // Smooth — FIR до 1350 Гц: м'якше, але шорсткі текстури на ~6 дБ слабші (наш замір).
+        // haptics: channels 3–4, 48 kHz → 3 kHz (every 16th frame). By default (Authentic) —
+        // WITHOUT a filter, like the wired DualSense itself: it also takes 3 kHz without a filter (DS5Dongle measurements,
+        // A/B by accelerometer: the difference is ~1.5 dB), so anything above 1.5 kHz aliases into "graininess".
+        // Smooth: FIR up to 1350 Hz: softer, but rough textures are ~6 dB weaker (our measurement).
         let g = self.gain() * 127.0 / 32768.0;
         let mut h = vec![0u8; FRAME_BYTES];
         let mut raw_peak = 0i32;
@@ -941,15 +941,15 @@ impl Bridge {
             raw_ch[1] = raw_ch[1].max((v[f * 4 + 3] as i32).abs());
         }
         raw_peak = raw_peak.max(raw_ch[0]).max(raw_ch[1]);
-        let mut pre = [[0f32; FRAME_BYTES / 2]; 2]; // до округлення (для «Quiet haptics»)
+        let mut pre = [[0f32; FRAME_BYTES / 2]; 2]; // before rounding (for "Quiet haptics")
         let mode = *self.resample.lock();
-        // історія + цей блок (для FIR)
+        // history + this block (for the FIR)
         let n_hist = au.hist.len();
         let mut x: Vec<(f32, f32)> = Vec::with_capacity(n_hist + BLOCK_FRAMES);
         x.extend_from_slice(&au.hist);
         x.extend((0..BLOCK_FRAMES).map(|f| (v[f * 4 + 2] as f32, v[f * 4 + 3] as f32)));
         for i in 0..FRAME_BYTES / 2 {
-            let f = i * HAPTIC_DECIM; // кадр у блоці
+            let f = i * HAPTIC_DECIM; // frame within the block
             let (a, b) = match mode {
                 HapticResample::Point => x[n_hist + f],
                 HapticResample::Box => {
@@ -961,9 +961,9 @@ impl Bridge {
                     (a / HAPTIC_DECIM as f32, b / HAPTIC_DECIM as f32)
                 }
                 HapticResample::Fir | HapticResample::FirSharp => {
-                    // вихід із затримкою (відводи-1)/2 кадрів — 2 або 4 мс
+                    // output is delayed by (taps-1)/2 frames: 2 or 4 ms
                     let ker = if mode == HapticResample::Fir { &au.fir } else { &au.fir2 };
-                    let end = n_hist + f; // останній кадр вікна
+                    let end = n_hist + f; // last frame of the window
                     let (mut a, mut b) = (0.0, 0.0);
                     for (k, c) in ker.iter().enumerate() {
                         let s = x[end + 1 - ker.len() + k];
@@ -978,8 +978,8 @@ impl Bridge {
             h[2 * i] = ((a * g).round() as i32).clamp(-128, 127) as i8 as u8;
             h[2 * i + 1] = ((b * g).round() as i32).clamp(-128, 127) as i8 as u8;
         }
-        // «Quiet haptics»: гра шле подію (> −60 дБFS), але в 8 бітах вона вся стала б нулем —
-        // піднімаємо найсильніші її семпли до ±1 (найменший крок), решту лишаємо нулем.
+        // "Quiet haptics": the game sends an event (> −60 dBFS), but in 8 bits it would all become zero:
+        // raise its strongest samples to ±1 (the smallest step), leave the rest at zero.
         if self.quiet_floor.load(std::sync::atomic::Ordering::Relaxed) {
             for ch in 0..2 {
                 let all_zero = (0..FRAME_BYTES / 2).all(|i| h[2 * i + ch] == 0);
@@ -1020,9 +1020,9 @@ impl Bridge {
                 *written += buf.len();
             }
         }
-        // динамік/навушники: канали 1–2 → 512→480 семплів → Opus
+        // speaker/headphones: channels 1–2 → 512→480 samples → Opus
         let spk_mute = self.st.lock().spk_mute;
-        // Auto: чи є щось на динаміку (поріг −54 дБFS — шумовий «пил» гри не рахуємо)
+        // Auto: is there anything on the speaker (threshold −54 dBFS; the game's noise "dust" does not count)
         {
             let mut spk_peak = 0i32;
             for f in 0..BLOCK_FRAMES {
@@ -1034,20 +1034,20 @@ impl Bridge {
                 if !au.spk_on {
                     au.spk_on = true;
                     if self.stats.get("spk_auto_on") < 20 {
-                        info!("  динамік: є звук — повні пакети (хаптика + звук)");
+                        info!("  speaker: sound present, full packets (haptics + sound)");
                     }
                     self.stats.inc("spk_auto_on");
                 }
             } else if au.spk_on && au.spk_last.map(|t| now - t > Duration::from_secs(2)).unwrap_or(true) {
                 au.spk_on = false;
                 if self.stats.get("spk_auto_off") < 20 {
-                    info!("  динамік: 2 с тиші — лише хаптика");
+                    info!("  speaker: 2 s of silence, haptics only");
                 }
                 self.stats.inc("spk_auto_off");
             }
         }
         let mut opus_frame = None;
-        // кодуємо кожен блок (і тишу теж): безперервний Opus-потік, як у DS5Dongle
+        // encode every block (silence too): a continuous Opus stream, as in DS5Dongle
         if (au.stream_on || au.test_spk) && !self.no_speaker.load(std::sync::atomic::Ordering::Relaxed) {
             if let Some(enc) = au.enc.as_mut() {
                 let mut out = vec![0i16; OPUS_FRAMES * 2];
@@ -1075,7 +1075,7 @@ impl Bridge {
         au.pairs.push_back((h, opus_frame, Instant::now()));
         self.stats.inc("h_frames_in");
         if au.pairs.len() > AUDIO_MAX_QUEUE {
-            // без геймпада (відключився, віртуальний пристрій ще у Windows) — це не втрати
+            // no controller (disconnected, virtual device still in Windows): these are not losses
             let counted = self.linked();
             while au.pairs.len() > AUDIO_TRIM_TO {
                 au.pairs.pop_front();
@@ -1086,7 +1086,7 @@ impl Bridge {
         }
     }
 
-    /// Аудіовихід DualSense у Windows відкрито/закрито.
+    /// DualSense audio output in Windows opened/closed.
     pub fn set_audio_stream(&self, on: bool) {
         self.au.lock().stream_on = on;
         if !on {
@@ -1094,9 +1094,9 @@ impl Bridge {
         }
     }
 
-    /// Лог імпульсів хаптики (перші 80): що прийшло від гри по USB і що пішло на геймпад.
+    /// Haptics pulse log (first 80): what came from the game over USB and what went to the controller.
     fn track_burst(&self, au: &mut Audio, raw_peak: i32, out_peak: u8) {
-        let active = raw_peak > 32; // > −60 дБFS
+        let active = raw_peak > 32; // > −60 dBFS
         match (&mut au.burst, active) {
             (None, false) => {}
             (None, true) => au.burst = Some((1, raw_peak, out_peak)),
@@ -1115,11 +1115,11 @@ impl Bridge {
                 au.bursts_logged += 1;
                 if au.bursts_logged <= 80 {
                     info!(
-                        "  [хаптика {:7.2} с] імпульс від гри: {:.0} мс, пік {:.0} дБFS → на геймпад пік {op} з 127{}",
+                        "  [haptics {:7.2} s] pulse from game: {:.0} ms, peak {:.0} dBFS → controller peak {op} of 127{}",
                         self.t0.elapsed().as_secs_f32(),
                         n as f32 * 10.67,
                         20.0 * (rp as f32 / 32768.0).log10(),
-                        if op == 0 { "  !! ЗАГУБЛЕНО" } else { "" }
+                        if op == 0 { "  !! LOST" } else { "" }
                     );
                 }
             }
@@ -1144,7 +1144,7 @@ impl Bridge {
     fn audio_header(&self, r: &mut [u8], nflags: u8, flags: u8) {
         let mut st = self.st.lock();
         r[1] = Self::next_seq(&mut st) << 4;
-        r[2] = 0x91; // блок 0x11 — налаштування аудіо
+        r[2] = 0x91; // block 0x11: audio settings
         r[3] = nflags;
         r[4] = flags | if st.mic_active { 1 } else { 0 };
     }
@@ -1153,7 +1153,7 @@ impl Bridge {
         self.st.lock().headphones
     }
 
-    /// 0x32: лише хаптика (2 кадри).
+    /// 0x32: haptics only (2 frames).
     fn send_haptics(&self, au: &mut Audio, frames: &[u8]) {
         let mut r = vec![0u8; 142];
         r[0] = 0x32;
@@ -1171,7 +1171,7 @@ impl Bridge {
         self.stats.inc("h_sent");
     }
 
-    /// 0x32: лише хаптика, 1 кадр.
+    /// 0x32: haptics only, 1 frame.
     fn send_haptics_single(&self, au: &mut Audio, frame: &[u8]) {
         let mut r = vec![0u8; 142];
         r[0] = 0x32;
@@ -1189,7 +1189,7 @@ impl Bridge {
         self.stats.inc("h_sent");
     }
 
-    /// Період аудіотакту: 10.67 мс (1 кадр на пакет) або 21.33 мс (2 кадри).
+    /// Audio tick period: 10.67 ms (1 frame per packet) or 21.33 ms (2 frames).
     pub fn period(&self) -> Duration {
         if self.single.load(std::sync::atomic::Ordering::Relaxed) {
             HAPTIC_PERIOD / 2
@@ -1198,13 +1198,13 @@ impl Bridge {
         }
     }
 
-    /// 0x39: 2 кадри хаптики + 2 Opus-кадри динаміка/навушників.
+    /// 0x39: 2 haptics frames + 2 Opus frames of speaker/headphones.
     fn send_audio(&self, au: &mut Audio, frames: &[u8], o1: &[u8], o2: &[u8]) {
         let mut r = vec![0u8; 547];
         r[0] = 0x39;
         self.audio_header(&mut r, 6, 0b0111_1110);
         r[5..9].fill(self.buf_len());
-        // лічильник кадрів — однаково для всіх видів пакетів (номер першого кадру)
+        // frame counter: the same for all packet kinds (number of the first frame)
         r[9] = au.h_pkt_counter;
         au.h_pkt_counter = au.h_pkt_counter.wrapping_add(2);
         r[10] = 0x12 | 0x40 | 0x80;
@@ -1220,7 +1220,7 @@ impl Bridge {
         self.stats.inc("spk_sent");
     }
 
-    /// 0x36: 1 кадр хаптики + 1 Opus-кадр — коли в буфері лише одна пара.
+    /// 0x36: 1 haptics frame + 1 Opus frame, for when the buffer holds only one pair.
     fn send_audio_single(&self, au: &mut Audio, frame: &[u8], o: &[u8]) {
         let mut r = vec![0u8; 398];
         r[0] = 0x36;
@@ -1244,7 +1244,7 @@ impl Bridge {
         let mut n = self.notes.lock();
         *n += 1;
         if *n <= 60 {
-            info!("  [звук {:7.2} с] {what} (у буфері {})", self.t0.elapsed().as_secs_f32(), au.pairs.len());
+            info!("  [audio {:7.2} s] {what} (in buffer {})", self.t0.elapsed().as_secs_f32(), au.pairs.len());
         }
     }
 
@@ -1255,19 +1255,19 @@ impl Bridge {
                 let gap = now - last;
                 if gap > self.period() * 3 / 2 {
                     self.stats.inc("spk_late");
-                    self.timing_note(au, &format!("пауза між аудіопакетами {} мс", gap.as_millis()));
+                    self.timing_note(au, &format!("gap between audio packets {} ms", gap.as_millis()));
                 }
             }
         }
         au.last_audio_send = Some(now);
     }
 
-    /// Один такт аудіо (кожні 21.33 мс): хаптика і звук до контролера.
+    /// One audio tick (every 21.33 ms): haptics and sound to the controller.
     ///
-    /// Як у DS5Dongle: поки Windows тримає аудіовихід відкритим, вид пакета не змінюється —
-    /// або завжди «хаптика + звук» (0x39, з тишею, коли звуку немає), або завжди «лише
-    /// хаптика» (0x32, з --no-speaker). Перемикання між ними посеред потоку (звук кліку в меню
-    /// + вібрація кліку одночасно) збивали геймпад, і короткі вібрації губились.
+    /// As in DS5Dongle: while Windows keeps the audio output open, the packet kind does not change:
+    /// always "haptics + sound" (0x39, with silence when there is no sound), or always "haptics
+    /// only" (0x32, with --no-speaker). Switching between them mid-stream (a menu click sound
+    /// + the click vibration at the same time) confused the controller, and short vibrations were lost.
     pub fn audio_tick(&self) {
         self.flush_output();
         if !self.linked() {
@@ -1278,7 +1278,7 @@ impl Bridge {
         let au = &mut *au;
         use std::sync::atomic::Ordering::Relaxed;
         if self.adaptive.load(Relaxed) {
-            // розклад відправки не скидаємо: lock_gate сам підлаштує фазу під новий крок
+            // do not reset the send schedule: lock_gate adjusts the phase to the new step itself
             let busy = self.radio_busy(au);
             let (buf, single) = if busy { ADAPTIVE_SAFE } else { ADAPTIVE_FAST };
             if self.single.load(Relaxed) != single || self.buf.load(Relaxed) != buf {
@@ -1287,15 +1287,15 @@ impl Bridge {
                 self.stats.inc("adaptive_switch");
                 if self.stats.get("adaptive_switch") <= 30 {
                     info!(
-                        "  хаптика: {}",
-                        if busy { "грає динамік / мікрофон — буфер 64, 2 кадри на пакет (надійно)" } else { "лише хаптика — буфер 40, 1 кадр на пакет (як по кабелю)" }
+                        "  haptics: {}",
+                        if busy { "speaker / mic active: buffer 64, 2 frames per packet (reliable)" } else { "haptics only: buffer 40, 1 frame per packet (like the cable)" }
                     );
                 }
             }
         }
         let single = self.single.load(Relaxed);
         let per_pkt = if single { 1 } else { 2 };
-        // тест з UI, коли гра/Windows звук не шле: подаємо його блоками самі
+        // UI test when the game/Windows is not sending sound: feed it in blocks ourselves
         if !au.stream_on && !au.test.is_empty() {
             for _ in 0..per_pkt {
                 let mut block = Vec::with_capacity(BLOCK_FRAMES * 4);
@@ -1313,21 +1313,21 @@ impl Bridge {
             && au.enc.is_some()
             && !self.no_speaker.load(Relaxed)
             && (au.spk_on || test_spk || !self.spk_auto.load(Relaxed));
-        // прив'язка до звуку Windows (див. lock_gate)
+        // tied to Windows audio (see lock_gate)
         if !au.stream_on {
             au.lock_next = None;
         }
         if self.sync.load(Relaxed) && au.stream_on && !self.lock_gate(au, per_pkt) {
             return;
         }
-        // режим «щойно готово»: аудіопотік смикає нас щомілісекунди; шлемо, коли є кадри на пакет
+        // "as soon as ready" mode: the audio stream wakes us every millisecond; send when there are enough frames for a packet
         if self.on_ready.load(Relaxed) && au.stream_on && !self.sync.load(Relaxed) {
             if au.pairs.len() < per_pkt {
                 return;
             }
             au.spk_streaming = true;
         }
-        // джитер-буфер: на початку потоку чекаємо N пар (за замовч. 3, ~32 мс запасу)
+        // jitter buffer: at stream start wait for N pairs (default 3, ~32 ms margin)
         if !au.spk_streaming {
             if au.pairs.len() < self.jitter.load(Relaxed).max(per_pkt) {
                 return;
@@ -1338,10 +1338,10 @@ impl Bridge {
         if au.pairs.len() < per_pkt {
             if au.stream_on {
                 self.stats.inc("spk_underflow");
-                self.timing_note(au, "буфер звуку порожній — пропущено такт");
+                self.timing_note(au, "audio buffer empty: tick skipped");
             }
             if au.pairs.is_empty() {
-                au.spk_streaming = false; // знову наберемо запас
+                au.spk_streaming = false; // will build up the margin again
             }
             return;
         }
@@ -1350,7 +1350,7 @@ impl Bridge {
                 au.pairs.pop_front();
             }
             self.stats.add("h_dropped", per_pkt as u64);
-            self.timing_note(au, &format!("донгл зайнятий (ACL {pending}) — пакет пропущено"));
+            self.timing_note(au, &format!("dongle busy (ACL {pending}): packet skipped"));
             return;
         }
         if single {
@@ -1378,7 +1378,7 @@ impl Bridge {
             self.send_audio(au, &frames, &a, &b);
             return;
         }
-        // Тишу пропускаємо, лише коли Windows закрила аудіовихід.
+        // Skip silence only when Windows has closed the audio output.
         if frames.iter().all(|&b| b == 0) && au.h_last_zero && !au.stream_on {
             self.stats.inc("h_silent_skipped");
             return;
@@ -1387,10 +1387,10 @@ impl Bridge {
         self.send_haptics(au, &frames);
     }
 
-    /// Прив'язка відправки до звуку від Windows. Пакет іде за розкладом із кроком 21.33 мс,
-    /// а фаза розкладу підлаштовується так, щоб запас між «пакет готовий» і «відправка»
-    /// за останні ~5 с був ≈1 мс. Не встиг — чекаємо (до 15 мс) і зсуваємо фазу пізніше.
-    /// true — час відправляти зараз.
+    /// Tying sending to the sound from Windows. A packet goes on a schedule with a 21.33 ms step,
+    /// and the schedule phase is adjusted so that the margin between "packet ready" and "send"
+    /// over the last ~5 s is ≈1 ms. If it was late, wait (up to 15 ms) and shift the phase later.
+    /// true: time to send now.
     fn lock_gate(&self, au: &mut Audio, per_pkt: usize) -> bool {
         const START_MARGIN: Duration = Duration::from_millis(8);
         const MAX_WAIT: Duration = Duration::from_millis(15);
@@ -1399,7 +1399,7 @@ impl Bridge {
         let now = Instant::now();
         let period = self.period();
         let Some(due) = au.lock_next else {
-            // старт потоку: перша відправка = готовність першого пакета + запас
+            // stream start: first send = first packet ready + margin
             if au.pairs.len() < per_pkt {
                 return false;
             }
@@ -1413,10 +1413,10 @@ impl Bridge {
         }
         if au.pairs.len() < per_pkt {
             if now - due > MAX_WAIT {
-                // кадри так і не прийшли: пропускаємо такт, фазу лишаємо
+                // frames never arrived: skip the tick, keep the phase
                 au.lock_next = Some(due + period);
                 self.stats.inc("lock_skip");
-                self.timing_note(au, "синхро: кадри не прийшли — пропущено такт");
+                self.timing_note(au, "sync: frames did not arrive, tick skipped");
             }
             return false;
         }
@@ -1425,7 +1425,7 @@ impl Bridge {
         let slack = if ready_t <= due {
             (due - ready_t).as_secs_f32() * 1000.0
         } else {
-            // пакет запізнився: зсуваємо фазу пізніше на запізнення (+0.5 мс)
+            // packet was late: shift the phase later by the lateness (+0.5 ms)
             next += ready_t - due + Duration::from_micros(500);
             self.stats.inc("lock_late");
             0.0
@@ -1434,7 +1434,7 @@ impl Bridge {
         while au.slack.len() > WINDOW {
             au.slack.pop_front();
         }
-        // запас стабільно більший за потрібний — потроху (≤0.1 мс за пакет) зсуваємо раніше
+        // the margin is consistently larger than needed: gradually (≤0.1 ms per packet) shift earlier
         if au.slack.len() >= 64 {
             let mn = au.slack.iter().copied().fold(f32::MAX, f32::min);
             if mn > TARGET_MS {
@@ -1443,7 +1443,7 @@ impl Bridge {
             }
         }
         au.lock_next = Some(next);
-        // черга не повинна рости (Windows подала забагато наперед)
+        // the queue must not grow (Windows supplied too much ahead)
         while au.pairs.len() > per_pkt + 4 {
             au.pairs.pop_front();
             self.stats.inc("lock_trim");
@@ -1453,7 +1453,7 @@ impl Bridge {
             let mut v: Vec<f32> = au.slack.iter().copied().collect();
             v.sort_by(|a, b| a.partial_cmp(b).unwrap());
             info!(
-                "  синхро: запас min {:.1} / медіана {:.1} мс; запізнень {}, пропусків {}; мікрофон: отримано {}, втрачено {}",
+                "  sync: margin min {:.1} / median {:.1} ms; late {}, skipped {}; mic: received {}, lost {}",
                 v[0],
                 v[v.len() / 2],
                 self.stats.get("lock_late"),
@@ -1465,7 +1465,7 @@ impl Bridge {
         true
     }
 
-    /// Радіо зайняте не лише хаптикою: іде звук на динамік або працює мікрофон геймпада.
+    /// The radio is busy with more than haptics: speaker sound is playing or the controller mic is active.
     fn radio_busy(&self, au: &Audio) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
         let speaker = (au.stream_on || au.test_spk)
@@ -1475,7 +1475,7 @@ impl Bridge {
         speaker || self.mic_active()
     }
 
-    /// Увімкнути/вимкнути адаптивну затримку. Вимкнено — далі діє set_profile / set_single.
+    /// Enable/disable adaptive latency. When disabled, set_profile / set_single apply.
     pub fn set_adaptive(&self, on: bool) {
         use std::sync::atomic::Ordering::Relaxed;
         self.adaptive.store(on, Relaxed);
@@ -1489,8 +1489,8 @@ impl Bridge {
         self.adaptive.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Режим відправки: "timer" | "ready" | "lock".
-    /// Один кадр на пакет (0x36, кожні 10.67 мс) замість двох (0x39, кожні 21.33 мс).
+    /// Send mode: "timer" | "ready" | "lock".
+    /// One frame per packet (0x36, every 10.67 ms) instead of two (0x39, every 21.33 ms).
     pub fn set_single(&self, on: bool) {
         use std::sync::atomic::Ordering::Relaxed;
         if self.single.swap(on, Relaxed) == on {
@@ -1509,19 +1509,19 @@ impl Bridge {
         au.lock_next = None;
     }
 
-    /// Зараз ідуть повні пакети зі звуком на динамік (а не лише хаптика).
+    /// Full packets with speaker sound are being sent (not just haptics).
     pub fn speaker_packets(&self) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
         let au = self.au.lock();
         au.stream_on && au.enc.is_some() && !self.no_speaker.load(Relaxed) && (au.spk_on || !self.spk_auto.load(Relaxed))
     }
 
-    /// Режим прив'язки активний (Windows шле звук).
+    /// Lock mode is active (Windows is sending sound).
     pub fn lock_active(&self) -> bool {
         self.sync.load(std::sync::atomic::Ordering::Relaxed) && self.au.lock().stream_on
     }
 
-    /// Коли наступна відправка за розкладом; None — треба опитувати щомілісекунди.
+    /// When the next scheduled send is due; None: must poll every millisecond.
     pub fn lock_due(&self) -> Option<Instant> {
         let au = self.au.lock();
         let per_pkt = if self.single.load(std::sync::atomic::Ordering::Relaxed) { 1 } else { 2 };
@@ -1532,7 +1532,7 @@ impl Bridge {
         }
     }
 
-    /// Режим «щойно готово» активний (Windows шле звук).
+    /// "As soon as ready" mode is active (Windows is sending sound).
     pub fn ready_mode_active(&self) -> bool {
         self.on_ready.load(std::sync::atomic::Ordering::Relaxed) && self.au.lock().stream_on
     }
@@ -1541,7 +1541,7 @@ impl Bridge {
         self.buf.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Змінити буфер геймпада й запас моста на ходу (для вимірів). Черга урізається до нового запасу.
+    /// Change the controller buffer and the bridge margin on the fly (for measurements). The queue is trimmed to the new margin.
     pub fn set_profile(&self, buf: u8, jitter: usize) {
         use std::sync::atomic::Ordering::Relaxed;
         self.buf.store(buf, Relaxed);
@@ -1561,32 +1561,32 @@ impl Bridge {
         self.gain.store(g.clamp(0.0, 4.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Останній інпут (USB-формат, 64 байти) — для UI; позначку «свіжий» не чіпає.
+    /// Latest input (USB format, 64 bytes) for the UI; does not touch the "fresh" mark.
     pub fn peek_input(&self) -> Option<Vec<u8>> {
         self.st.lock().latest_input.clone()
     }
-    /// Демо-режим вікна: підставити інпут.
+    /// Window demo mode: inject input.
     pub fn demo_input(&self, d: Vec<u8>) {
         self.st.lock().latest_input = Some(d);
     }
-    /// Скільки мс тому прийшов останній інпут.
+    /// How many ms ago the latest input arrived.
     pub fn input_age(&self) -> Duration {
         self.st.lock().input_t.elapsed()
     }
     pub fn headphones_on(&self) -> bool {
         self.headphones()
     }
-    /// Windows тримає аудіовихід геймпада відкритим (гра/система шле звук і хаптику).
+    /// Windows keeps the controller audio output open (the game/system sends sound and haptics).
     pub fn audio_stream_on(&self) -> bool {
         self.au.lock().stream_on
     }
-    /// Тестовий сигнал іде (ще не весь відтворено).
+    /// A test signal is playing (not all of it has been played yet).
     pub fn test_running(&self) -> bool {
         let au = self.au.lock();
         !au.test.is_empty()
     }
 
-    /// Тест з UI: сигнал 48 кГц проходить той самий шлях, що й звук від гри (FIR, Opus).
+    /// UI test: a 48 kHz signal takes the same path as sound from the game (FIR, Opus).
     pub fn play_test(&self, t: TestSignal) {
         let sr = 48_000.0f32;
         let mut v: Vec<[i16; 4]> = Vec::new();
@@ -1598,7 +1598,7 @@ impl Bridge {
         let mut spk = false;
         match t {
             TestSignal::HapticLeft | TestSignal::HapticRight => {
-                // три «удари» по 70 мс, 160 Гц
+                // three "hits" of 70 ms, 160 Hz
                 let ch = if t == TestSignal::HapticLeft { 2 } else { 3 };
                 for _ in 0..3 {
                     let n = (0.07 * sr) as usize;
@@ -1611,7 +1611,7 @@ impl Bridge {
                 }
             }
             TestSignal::HapticSweep => {
-                // 1.6 с: 40 → 1000 Гц (логарифмічно), обидві руки
+                // 1.6 s: 40 → 1000 Hz (logarithmic), both hands
                 let n = (1.6 * sr) as usize;
                 let (f0, f1) = (40.0f32, 1000.0f32);
                 let k = (f1 / f0).ln() / n as f32;
@@ -1634,7 +1634,7 @@ impl Bridge {
                 }
             }
             TestSignal::Speaker => {
-                // дзвіночок: 660 Гц, потім 880 Гц
+                // chime: 660 Hz, then 880 Hz
                 spk = true;
                 for f in [660.0, 880.0] {
                     let n = (0.28 * sr) as usize;
@@ -1653,13 +1653,13 @@ impl Bridge {
         au.test_spk = spk;
     }
 
-    /// Адаптивні тригери (обидва) — тест з UI. Гра потім усе одно ставить свої.
+    /// Adaptive triggers (both): test from the UI. The game sets its own afterwards anyway.
     pub fn set_triggers(&self, mode: TriggerTest) {
         let eff: [u8; 11] = match mode {
             TriggerTest::Off => [0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            // суцільний опір від ~20% ходу
+            // constant resistance from ~20% of travel
             TriggerTest::Resistance => [0x01, 0x30, 0xC0, 0, 0, 0, 0, 0, 0, 0, 0],
-            // «клік» посередині ходу (як спуск зброї)
+            // "click" in the middle of travel (like a weapon trigger pull)
             TriggerTest::Click => [0x02, 0x50, 0xA0, 0xFF, 0, 0, 0, 0, 0, 0, 0],
         };
         let mut fields = Vec::with_capacity(22);
@@ -1670,7 +1670,7 @@ impl Bridge {
         self.send_state(0x04 | 0x08, 0, &fields);
     }
 
-    /// 1.2 с тестової вібрації: ліва, потім права рука.
+    /// 1.2 s of test vibration: left, then right hand.
     pub async fn selftest_haptics(&self) {
         let Some((h, _)) = self.link() else { return };
         let (_, c0) = h.acl_totals();
@@ -1697,10 +1697,10 @@ impl Bridge {
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
         let (_, c1) = h.acl_totals();
-        info!("  самотест хаптики: надіслано 57, підтверджено донглом {}", c1 - c0);
+        info!("  haptics self-test: sent 57, acknowledged by the dongle {}", c1 - c0);
     }
 
-    /// Затримки за останній період і скидання: (інпут BT→USB, звук USB→BT).
+    /// Latency over the last period and reset: (input BT→USB, sound USB→BT).
     pub fn take_latency(&self) -> (Lat, Lat) {
         (
             std::mem::take(&mut *self.in_lat.lock()),
@@ -1717,18 +1717,18 @@ impl Bridge {
 mod tests {
     use super::*;
 
-    /// BT-інпут 0x31 у HIDP-обгортці (0xA1), з правильною CRC і геймпадом у спокої.
+    /// BT input 0x31 in the HIDP wrapper (0xA1), with a correct CRC and the controller at rest.
     fn bt_input() -> Vec<u8> {
         let mut r = vec![0u8; 78];
         r[0] = 0x31;
         for (i, b) in r.iter_mut().enumerate().take(74).skip(2) {
             *b = i as u8;
         }
-        // кнопки (USB-байти 8..10 = BT-байти 9..11): нічого не натиснуто, хрестовина в спокої
+        // buttons (USB bytes 8..10 = BT bytes 9..11): nothing pressed, d-pad at rest
         r[9] = 0x08;
         r[10] = 0;
         r[11] = 0;
-        r[55] = 0; // навушники не вставлено
+        r[55] = 0; // headphones not plugged in
         seal(IN_SEED, &mut r);
         let mut pdu = vec![0xA1];
         pdu.extend(r);
@@ -1740,11 +1740,11 @@ mod tests {
         let b = Bridge::new(1.0, 48);
         let pdu = bt_input();
         b.on_bt_interrupt(&pdu);
-        let usb = b.take_input(true).expect("свіжий інпут");
+        let usb = b.take_input(true).expect("fresh input");
         assert_eq!(usb.len(), 64);
         assert_eq!(usb[0], 0x01, "USB report id");
-        assert_eq!(&usb[1..], &pdu[3..66], "BT-байти 2..65 → USB 1..64");
-        assert!(b.take_input(true).is_none(), "той самий інпут — не свіжий вдруге");
+        assert_eq!(&usb[1..], &pdu[3..66], "BT bytes 2..65 → USB 1..64");
+        assert!(b.take_input(true).is_none(), "the same input is not fresh a second time");
         assert_eq!(b.stats.get("bt_in"), 1);
     }
 
@@ -1775,16 +1775,16 @@ mod tests {
         out[0] = 0x02;
         out[1] = 0xFF;
         out[45] = 0x7F;
-        b.on_usb_output(&out); // без BT-зв'язку звіт лишається в черзі
-        let r = b.st.lock().pending_output.clone().expect("звіт для BT");
+        b.on_usb_output(&out); // without a BT link the report stays queued
+        let r = b.st.lock().pending_output.clone().expect("report for BT");
         assert_eq!(r.len(), 78);
         assert_eq!((r[0], r[2]), (0x31, 0x10));
-        assert_eq!(&r[3..50], &out[1..48], "USB-байти 1..48 → BT 3..50");
+        assert_eq!(&r[3..50], &out[1..48], "USB bytes 1..48 → BT 3..50");
         b.on_usb_output(&out);
-        assert_eq!(b.stats.get("usb_out_dup"), 1, "той самий звіт за <500 мс не пересилаємо");
+        assert_eq!(b.stats.get("usb_out_dup"), 1, "the same report within <500 ms is not forwarded");
         out[1] = 0x00;
         b.on_usb_output(&out);
-        assert_eq!(b.stats.get("usb_out_dup"), 1, "змінений звіт іде одразу");
+        assert_eq!(b.stats.get("usb_out_dup"), 1, "a changed report goes out immediately");
         b.on_usb_output(&[0x05, 1, 2]);
         assert_eq!(b.stats.get("usb_out_other"), 1);
     }
@@ -1794,17 +1794,17 @@ mod tests {
         let b = Bridge::new(1.0, 48);
         let mut out = vec![0u8; 48];
         out[0] = 0x02;
-        out[1] = 0x04 | 0x08; // дозвіл: правий і лівий тригер
+        out[1] = 0x04 | 0x08; // enable flags: right and left trigger
         let right = [0x26, 0xFC, 0x03, 0x00, 0xC0, 0xFF, 0x3F, 0x11, 0x22, 0x33, 30];
         let left = [0x21, 0xFE, 0x03, 0xF8, 0xFF, 0xFF, 0x3F, 0x44, 0x55, 0x66, 0x77];
         out[11..22].copy_from_slice(&right);
         out[22..33].copy_from_slice(&left);
         b.on_usb_output(&out);
         let r = b.st.lock().pending_output.clone().unwrap();
-        // BT 0x31: [0x31, seq, 0x10, далі той самий стан, що в USB з байта 1]
-        assert_eq!(r[3], 0x04 | 0x08, "прапорці дозволу");
-        assert_eq!(&r[3 + 10..3 + 21], &right, "правий тригер без змін");
-        assert_eq!(&r[3 + 21..3 + 32], &left, "лівий тригер без змін");
+        // BT 0x31: [0x31, seq, 0x10, then the same state as in USB from byte 1]
+        assert_eq!(r[3], 0x04 | 0x08, "enable flags");
+        assert_eq!(&r[3 + 10..3 + 21], &right, "right trigger unchanged");
+        assert_eq!(&r[3 + 21..3 + 32], &left, "left trigger unchanged");
     }
 
     #[test]
@@ -1812,12 +1812,12 @@ mod tests {
         for (k, taps) in [(fir_kernel(), FIR_TAPS), (fir_kernel_sharp(), FIR2_TAPS)] {
             assert_eq!(k.len(), taps);
             let sum: f32 = k.iter().sum();
-            assert!((sum - 1.0).abs() < 1e-4, "постійна складова проходить без змін (сума {sum})");
+            assert!((sum - 1.0).abs() < 1e-4, "DC component passes unchanged (sum {sum})");
             for i in 0..taps / 2 {
-                assert!((k[i] - k[taps - 1 - i]).abs() < 1e-6, "лінійна фаза: симетрія на {i}");
+                assert!((k[i] - k[taps - 1 - i]).abs() < 1e-6, "linear phase: symmetry at {i}");
             }
             let mid = k[taps / 2];
-            assert!(k.iter().all(|&v| v <= mid), "максимум у центрі");
+            assert!(k.iter().all(|&v| v <= mid), "maximum at the center");
         }
     }
 }

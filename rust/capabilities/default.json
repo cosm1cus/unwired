@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Головне вікно: події від моста й кнопки власної рамки вікна.",
+  "description": "Main window: events from the bridge and the buttons of its own title bar.",
   "windows": ["main"],
   "permissions": [
     "core:default",

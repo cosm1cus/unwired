@@ -13,8 +13,8 @@ parking_lot = "0.12"
 nusb = { version = "0.2.9", features = ["tokio"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-# вікно: WebView2 (є в Windows 10/11), інтерфейс — ui/app (HTML/CSS/JS, вшивається в exe).
-# custom-protocol завжди: `cargo build` дає той самий exe, що й `tauri build` (і спільний кеш у CI)
+# window: WebView2 (part of Windows 10/11); the UI is ui/app (HTML/CSS/JS, embedded in the exe).
+# custom-protocol always on: `cargo build` gives the same exe as `tauri build` (and a shared CI cache)
 tauri = { version = "2", features = ["tray-icon", "custom-protocol"] }
 tokio = { version = "1.54.1", features = ["rt", "macros", "time", "sync", "net", "io-util", "signal", "rt-multi-thread", "process"] }
 

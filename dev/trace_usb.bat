@@ -1,3 +1,3 @@
 @echo off
-rem Запис справжнього USB через USBPcap (потрібні права адміністратора). DualSense — кабелем, міст закритий.
+rem Records real USB through USBPcap (needs administrator rights). DualSense on a cable, bridge closed.
 powershell -NoProfile -Command "Start-Process -FilePath '%~dp0..\unwired.exe' -ArgumentList '--usb-trace','90' -WorkingDirectory '%~dp0..' -Verb RunAs"

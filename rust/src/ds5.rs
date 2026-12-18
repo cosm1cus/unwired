@@ -1,7 +1,7 @@
-//! DualSense: BT-протокол (розкладка як у hid-playstation в Linux і DS5Dongle).
+//! DualSense: BT protocol (layout as in hid-playstation on Linux and DS5Dongle).
 
-pub const OUT_SEED: u8 = 0xA2; // CRC32 seed для output-репортів (HIDP DATA|OUTPUT)
-pub const IN_SEED: u8 = 0xA1; // для input-репортів
+pub const OUT_SEED: u8 = 0xA2; // CRC32 seed for output reports (HIDP DATA|OUTPUT)
+pub const IN_SEED: u8 = 0xA1; // for input reports
 pub const FEATURE_SEED: u8 = 0x53; // SET_REPORT feature
 pub const GET_FEATURE_SEED: u8 = 0xA3;
 
@@ -29,7 +29,7 @@ pub fn crc32(seed: u8, data: &[u8]) -> u32 {
     !c
 }
 
-/// Звичайний CRC32 (zlib) — для DSU.
+/// Plain CRC32 (zlib), for DSU.
 pub fn crc32_plain(data: &[u8]) -> u32 {
     let mut c = 0xFFFF_FFFFu32;
     for &b in data {
@@ -38,7 +38,7 @@ pub fn crc32_plain(data: &[u8]) -> u32 {
     !c
 }
 
-/// Записує CRC у останні 4 байти буфера.
+/// Writes the CRC into the last 4 bytes of the buffer.
 pub fn seal(seed: u8, r: &mut [u8]) {
     let n = r.len() - 4;
     let c = crc32(seed, &r[..n]);
@@ -53,7 +53,7 @@ pub fn crc_ok(seed: u8, r: &[u8]) -> bool {
     crc32(seed, &r[..n]).to_le_bytes() == r[n..]
 }
 
-/// BT output 0x31 (78 байт) з лайтбаром і індикаторами гравця.
+/// BT output 0x31 (78 bytes) with light bar and player indicators.
 pub fn lightbar_report(seq: u8, rgb: (u8, u8, u8), player_leds: u8, lightbar_setup: bool) -> Vec<u8> {
     let mut r = vec![0u8; 78];
     r[0] = 0x31;
@@ -89,7 +89,7 @@ mod tests {
     }
     #[test]
     fn crc_matches_zlib() {
-        // zlib.crc32(b"\xa2" + b"hello") == 0x6e0b1f5e (перевірено в Python)
+        // zlib.crc32(b"\xa2" + b"hello") == 0x6e0b1f5e (checked in Python)
         let c = crc32(0xA2, b"hello");
         let mut h = 0xFFFF_FFFFu32;
         for &b in [0xA2u8, b'h', b'e', b'l', b'l', b'o'].iter() {
@@ -111,9 +111,9 @@ mod report_tests {
         let mut r = vec![0x31u8; 78];
         seal(OUT_SEED, &mut r);
         assert!(crc_ok(OUT_SEED, &r));
-        assert!(!crc_ok(IN_SEED, &r), "інший seed — інша CRC");
+        assert!(!crc_ok(IN_SEED, &r), "a different seed gives a different CRC");
         r[10] ^= 1;
-        assert!(!crc_ok(OUT_SEED, &r), "зіпсований байт має ламати CRC");
+        assert!(!crc_ok(OUT_SEED, &r), "a corrupted byte must break the CRC");
     }
 
     #[test]
@@ -131,10 +131,10 @@ mod report_tests {
         let r = lightbar_report(0x13, (1, 2, 3), 0x04, true);
         assert_eq!(r.len(), 78);
         assert_eq!(r[0], 0x31);
-        assert_eq!(r[1], 0x30, "лічильник — молодші 4 біти seq у старшому півбайті");
+        assert_eq!(r[1], 0x30, "counter is the low 4 bits of seq in the high nibble");
         assert_eq!(r[2], 0x10);
-        assert_eq!(r[46], 0x04, "індикатори гравця");
-        assert_eq!(&r[47..50], &[1, 2, 3], "колір лайтбара");
+        assert_eq!(r[46], 0x04, "player indicators");
+        assert_eq!(&r[47..50], &[1, 2, 3], "light bar color");
         assert!(crc_ok(OUT_SEED, &r));
     }
 

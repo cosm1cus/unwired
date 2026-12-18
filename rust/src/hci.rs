@@ -1,8 +1,8 @@
-//! HCI: команди, події, адреси. Лише те, що потрібно для BR/EDR-хоста DualSense.
+//! HCI: commands, events, addresses. Only what the DualSense BR/EDR host needs.
 
 use std::fmt;
 
-/// Bluetooth-адреса. Байти — як у HCI (little-endian), показ — звичний (big-endian).
+/// Bluetooth address. Bytes are as in HCI (little-endian), display is the usual one (big-endian).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Addr(pub [u8; 6]);
 
@@ -102,13 +102,13 @@ pub const EV_IO_CAPABILITY_REQUEST: u8 = 0x31;
 pub const EV_USER_CONFIRMATION_REQUEST: u8 = 0x33;
 pub const EV_SIMPLE_PAIRING_COMPLETE: u8 = 0x36;
 
-/// Маска подій — та сама, що ставить Bumble для BR/EDR.
+/// Event mask: the same one Bumble sets for BR/EDR.
 pub const EVENT_MASK: [u8; 8] = [0xff, 0x9f, 0xff, 0xbe, 0x06, 0xe0, 0xbf, 0x1d];
 
 pub const ROLE_CENTRAL: u8 = 0x00;
 pub const ROLE_PERIPHERAL: u8 = 0x01;
 
-/// HCI-команда для USB (без байта типу пакета): opcode, довжина, параметри.
+/// HCI command for USB (without the packet type byte): opcode, length, parameters.
 pub fn command(opcode: u16, params: &[u8]) -> Vec<u8> {
     let mut v = Vec::with_capacity(3 + params.len());
     v.extend_from_slice(&opcode.to_le_bytes());
@@ -150,7 +150,7 @@ pub fn error_name(code: u8) -> &'static str {
     }
 }
 
-/// Назва помилки разом із кодом: "LMP_TRANSACTION_COLLISION (0x23)".
+/// Error name together with its code: "LMP_TRANSACTION_COLLISION (0x23)".
 pub fn err(code: u8) -> String {
     format!("{} ({code:#04x})", error_name(code))
 }
@@ -166,9 +166,9 @@ mod tests {
     #[test]
     fn addr_parse_display_roundtrip() {
         let a = Addr::parse("AA:BB:CC:00:11:22").unwrap();
-        assert_eq!(a.0, [0x22, 0x11, 0x00, 0xCC, 0xBB, 0xAA], "у HCI байти little-endian");
+        assert_eq!(a.0, [0x22, 0x11, 0x00, 0xCC, 0xBB, 0xAA], "HCI bytes are little-endian");
         assert_eq!(a.to_string(), "AA:BB:CC:00:11:22");
-        assert_eq!(Addr::parse("aa:bb:cc:00:11:22/P"), Some(a), "суфікс /P з файлу ключів");
+        assert_eq!(Addr::parse("aa:bb:cc:00:11:22/P"), Some(a), "/P suffix from the keys file");
         assert_eq!(Addr::from_le(&a.0), a);
     }
 

@@ -1,7 +1,7 @@
 name: Release
 
-# Тег v* → зібрати інсталятор (Tauri NSIS) і портативний zip, опублікувати реліз.
-# Ручний запуск (workflow_dispatch) лише збирає їх як артефакт — для перевірки.
+# A v* tag builds the installer (Tauri NSIS) and the portable zip and publishes a release.
+# A manual run (workflow_dispatch) only builds them as an artifact, for checking.
 on:
   push:
     tags: ['v*']
@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      # один кеш на CI і релізи; зберігає лише master (кеш тегу іншим тегам недоступний)
+      # one cache for CI and releases; only master saves it (a tag's cache isn't visible to other tags)
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
@@ -42,12 +42,12 @@ jobs:
         working-directory: rust
         run: cargo test --release --locked
 
-      # потрібні інсталятору як ресурс, тож до збірки
+      # the installer ships them as a resource, so before the build
       - name: Third-party licenses
         working-directory: rust
         run: cargo about generate --locked --fail about.hbs -o ../THIRD-PARTY-NOTICES.html
 
-      # той самий exe потрапляє і в інсталятор, і в zip
+      # the same exe goes into both the installer and the zip
       - name: Build exe and installer
         working-directory: rust
         run: npx --yes @tauri-apps/cli@2 build --ci --config tauri.installer.json --bundles nsis -- --locked
@@ -67,7 +67,7 @@ jobs:
           Copy-Item (Get-Item rust/target/release/bundle/nsis/*-setup.exe) "dist/$name-setup.exe"
           foreach ($f in "$name.zip", "$name-setup.exe") {
             $hash = (Get-FileHash "dist/$f" -Algorithm SHA256).Hash.ToLower()
-            # LF, щоб `sha256sum -c` працював і поза Windows
+            # LF so that `sha256sum -c` works outside Windows too
             [IO.File]::WriteAllText("$PWD/dist/$f.sha256", "$hash  $f`n")
           }
           "name=$name" >> $env:GITHUB_OUTPUT

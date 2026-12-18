@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      # один кеш на CI і релізи; зберігає лише master (кеш тегу іншим тегам недоступний)
+      # one cache for CI and releases; only master saves it (a tag's cache isn't visible to other tags)
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust

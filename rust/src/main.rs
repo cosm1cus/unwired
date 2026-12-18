@@ -1,9 +1,9 @@
-//! Unwired — бездротовий DualSense, який Windows бачить як дротовий USB DualSense.
+//! Unwired — a wireless DualSense that Windows sees as a wired USB DualSense.
 //!
-//!   DualSense ──BT (власний стек на USB-донглі)──► міст ──USB/IP──► Windows
+//!   DualSense ──BT (own stack on a USB dongle)──► bridge ──USB/IP──► Windows
 
 #![allow(dead_code)]
-// вікно без консолі; консоль створюємо самі для --console / --pair / --bt-test
+// windowless app; we create the console ourselves for --console / --pair / --bt-test
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod bridge;
@@ -45,17 +45,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 
-/// Через скільки секунд без зв'язку вважати контролер втраченим (стандартно — 20 с).
+/// How many seconds without contact before a controller counts as lost (default 20 s).
 const LINK_SUPERVISION_S: f32 = 3.0;
 
-// ---------------------------------------------------------------------------- лог
-/// Пише через окремий потік: якщо консоль «замерзла» (виділення мишкою), міст не зупиняється.
+// ---------------------------------------------------------------------------- log
+/// Writes from a separate thread: if the console freezes (mouse selection), the bridge keeps running.
 struct Logger {
     tx: Mutex<std::sync::mpsc::Sender<String>>,
     level: LevelFilter,
 }
 
-/// Консоль для текстових режимів (exe зібрано як віконний застосунок).
+/// Console for the text modes (the exe is built as a windowed application).
 fn open_console() {
     #[cfg(windows)]
     unsafe {
@@ -91,7 +91,7 @@ impl log::Log for Logger {
     fn flush(&self) {}
 }
 
-// ---------------------------------------------------------------------------- параметри
+// ---------------------------------------------------------------------------- options
 struct Args {
     vid: u16,
     pid: u16,
@@ -107,18 +107,18 @@ struct Args {
     dump_haptics: bool,
     no_speaker: bool,
     resample: bridge::HapticResample,
-    /// --haptics задано явно (тоді налаштування з вікна не перекривають)
+    /// --haptics was given explicitly (then settings from the window do not override it)
     resample_set: bool,
-    /// адаптивна затримка (налаштування Latency = Auto); вимикається --audio-buffer / --single
+    /// adaptive latency (Latency = Auto setting); disabled by --audio-buffer / --single
     adaptive: bool,
     haptic_lpf: Option<bool>,
     jitter: usize,
     single: bool,
-    /// відправка аудіо: lock (прив'язка до звуку Windows, за замовч.) | timer | ready
+    /// audio send mode: lock (tied to Windows audio, default) | timer | ready
     send: String,
-    /// старий консольний вигляд замість вікна
+    /// old console view instead of the window
     console: bool,
-    /// запуститись згорнутим (автозапуск)
+    /// start minimized (autostart)
     minimized: bool,
     gain_set: bool,
     buffer_set: bool,
@@ -133,30 +133,30 @@ enum Mode {
     BtTest,
 }
 
-const HELP: &str = "unwired — DualSense по Bluetooth як дротовий USB DualSense
+const HELP: &str = "unwired — DualSense over Bluetooth as a wired USB DualSense
 
-  unwired.exe                  запустити міст (вікно)
-  unwired.exe --console        міст у консолі (з таблицею статистики)
-  unwired.exe --minimized      запустити вікно згорнутим (автозапуск)
-  unwired.exe --pair           сполучити новий DualSense (Create + PS до швидкого блимання)
-  unwired.exe --bt-test        лише Bluetooth: підключити контролер і показати частоту звітів
-  unwired.exe --help           усі параметри
+  unwired.exe                  start the bridge (window)
+  unwired.exe --console        bridge in the console (with a statistics table)
+  unwired.exe --minimized      start the window minimized (autostart)
+  unwired.exe --pair           pair a new DualSense (hold Create + PS until it blinks fast)
+  unwired.exe --bt-test        Bluetooth only: connect a controller and show the report rate
+  unwired.exe --help           all options
 
-  --transport usb:VID:PID   донгл (за замовч. usb:33FA:0001)
-  --gain X                  сила хаптики (1.0 = як по кабелю)
-  --audio-buffer N          буфер аудіо в контролері (16..128, за замовч. 48)
-  --port N                  порт USB/IP (за замовч. 3240)
-  --no-attach               не підключати віртуальний пристрій у Windows
-  --no-selftest             без тестової вібрації при першому підключенні
-  --seconds N               тривалість --bt-test (0 — до Ctrl+C)
-  --log FILE                дублювати вивід у файл
-  --haptics point|fir|fir2|box  перетворення хаптики 48→3 кГц (за замовч. point — як по кабелю)
-  --jitter N                запас аудіо перед стартом, блоків по 10.67 мс (1..6, за замовч. 2)
-  --single                  1 кадр на пакет (кожні 10.67 мс) замість 2 — менша затримка
-  --haptic-lpf on|off       перемикач «фільтр хаптики» в геймпаді (експеримент)
-  --no-speaker              без звуку на динамік/навушники геймпада (лише хаптика)
-  --dump-haptics            записати хаптику (від гри і на геймпад) у logs\\haptics_*.raw
-  --debug                   докладний лог";
+  --transport usb:VID:PID   dongle (default usb:33FA:0001)
+  --gain X                  haptics strength (1.0 = as over the cable)
+  --audio-buffer N          audio buffer in the controller (16..128, default 48)
+  --port N                  USB/IP port (default 3240)
+  --no-attach               do not attach the virtual device in Windows
+  --no-selftest             no test vibration on first connect
+  --seconds N               --bt-test duration (0 = until Ctrl+C)
+  --log FILE                also write the output to a file
+  --haptics point|fir|fir2|box  haptics conversion 48→3 kHz (default point — as over the cable)
+  --jitter N                audio headroom before start, in 10.67 ms blocks (1..6, default 2)
+  --single                  1 frame per packet (every 10.67 ms) instead of 2 — lower latency
+  --haptic-lpf on|off       toggle the controller's 'haptics filter' (experimental)
+  --no-speaker              no audio to the controller's speaker/headphones (haptics only)
+  --dump-haptics            record haptics (from the game and to the controller) to logs\\haptics_*.raw
+  --debug                   verbose log";
 
 fn parse_args() -> Result<Args> {
     let mut a = Args {
@@ -189,7 +189,7 @@ fn parse_args() -> Result<Args> {
     };
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
-        let mut val = || it.next().ok_or_else(|| anyhow!("{x}: потрібне значення"));
+        let mut val = || it.next().ok_or_else(|| anyhow!("{x}: value required"));
         match x.as_str() {
             "--transport" => (a.vid, a.pid) = dongle::parse_vid_pid(&val()?)?,
             "--gain" => {
@@ -219,7 +219,7 @@ fn parse_args() -> Result<Args> {
                     "fir2" => bridge::HapticResample::FirSharp,
                     "point" => bridge::HapticResample::Point,
                     "box" => bridge::HapticResample::Box,
-                    o => bail!("--haptics: fir | fir2 | point | box, а не {o}"),
+                    o => bail!("--haptics: fir | fir2 | point | box, not {o}"),
                 }
             }
             "--jitter" => a.jitter = val()?.parse::<usize>()?.clamp(1, 6),
@@ -235,7 +235,7 @@ fn parse_args() -> Result<Args> {
                 a.haptic_lpf = match val()?.as_str() {
                     "on" => Some(true),
                     "off" => Some(false),
-                    o => bail!("--haptic-lpf: on | off, а не {o}"),
+                    o => bail!("--haptic-lpf: on | off, not {o}"),
                 }
             }
             "--pair" => a.mode = Mode::Pair,
@@ -243,22 +243,22 @@ fn parse_args() -> Result<Args> {
             "-h" | "--help" => {
                 open_console();
                 println!("{HELP}");
-                println!("\nНатисніть Enter ...");
+                println!("\nPress Enter ...");
                 let _ = std::io::stdin().read_line(&mut String::new());
                 std::process::exit(0);
             }
-            other => bail!("невідомий параметр {other}\n\n{HELP}"),
+            other => bail!("unknown option {other}\n\n{HELP}"),
         }
     }
     Ok(a)
 }
 
-/// Скільки панік було за сеанс.
+/// How many panics there were in this session.
 pub static PANICS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// Паніка будь-якого потоку — у лог. Віконний exe не має консолі, тож інакше вона зникала
-/// безслідно, а потік просто переставав працювати. Тут лише лог: вікно й інші м'ютекси не
-/// чіпаємо — потік, що панікує, може ще тримати їх.
+/// A panic in any thread goes to the log. The windowed exe has no console, so otherwise it vanished
+/// without a trace and the thread just stopped working. Log only: we do not touch the window or other mutexes —
+/// the panicking thread may still hold them.
 fn install_panic_log() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -271,20 +271,20 @@ fn install_panic_log() {
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "?".into());
         let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
-        log::error!("!! ПАНІКА в потоці «{}»: {msg} ({at})", th.name().unwrap_or("без назви"));
+        log::error!("!! PANIC in thread «{}»: {msg} ({at})", th.name().unwrap_or("unnamed"));
         default(info);
     }));
 }
 
-/// Запускає `body` знову, якщо він запанікував (стан м'ютексів parking_lot не «отруюється»,
-/// тож після перезапуску потік працює з тими самими даними). `body` не має повертатися;
-/// якщо повернувся — виходимо. Між перезапусками пауза, щоб постійна паніка не крутила CPU.
+/// Runs `body` again if it panicked (parking_lot mutex state is not "poisoned",
+/// so after a restart the thread works with the same data). `body` must not return;
+/// if it does, we exit. There is a pause between restarts so a constant panic does not spin the CPU.
 pub fn run_restarting(name: &str, pause: Duration, mut body: impl FnMut()) {
     loop {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut body)) {
             Ok(()) => return,
             Err(_) => {
-                log::warn!("  потік «{name}» перезапускається після паніки");
+                log::warn!("  thread «{name}» is restarting after a panic");
                 ui::event(ui::Kind::Warn, format!("Internal error in the {name} thread — restarted it. Details are in the log."));
                 std::thread::sleep(pause);
             }
@@ -292,7 +292,7 @@ pub fn run_restarting(name: &str, pause: Duration, mut body: impl FnMut()) {
     }
 }
 
-/// Розмір логу, після якого він переїжджає в *_old.txt і починається заново.
+/// Log size after which it is moved to *_old.txt and started anew.
 const LOG_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 /// logs\bridge_log.txt + "prev" → logs\bridge_log_prev.txt
@@ -304,8 +304,8 @@ fn log_sibling(p: &std::path::Path, suffix: &str) -> PathBuf {
     ))
 }
 
-/// Папка моста (data\, logs\). Задачі з правами адміністратора запускають захищену копію exe
-/// з Program Files — вона бере справжню папку з файлу поруч із собою (див. elevate.rs).
+/// Bridge folder (data\, logs\). Tasks with administrator rights run a protected copy of the exe
+/// from Program Files — it takes the real folder from the file next to itself (see elevate.rs).
 fn base_dir() -> PathBuf {
     static HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     HOME.get_or_init(|| {
@@ -316,7 +316,7 @@ fn base_dir() -> PathBuf {
 }
 
 fn main() {
-    // службовий режим: заміна драйвера в окремому процесі (див. driver.rs)
+    // service mode: driver replacement in a separate process (see driver.rs)
     let argv: Vec<String> = std::env::args().collect();
     if argv.len() == 5 && argv[1] == "--install-driver" {
         let v = u16::from_str_radix(&argv[2], 16).unwrap_or(0);
@@ -329,7 +329,7 @@ fn main() {
             }
         }
     }
-    // деінсталятор: прибрати задачі й копію в Program Files (див. elevate::uninstall)
+    // uninstaller: remove the tasks and the copy in Program Files (see elevate::uninstall)
     if argv.len() == 2 && argv[1] == "--uninstall" {
         std::process::exit(elevate::uninstall());
     }
@@ -363,7 +363,7 @@ fn main() {
         if let Err(e) = r {
             println!("\n!! {e:#}");
         }
-        println!("\nНатисніть Enter, щоб закрити вікно ...");
+        println!("\nPress Enter to close this window ...");
         let _ = std::io::stdin().read_line(&mut String::new());
         return;
     }
@@ -387,7 +387,7 @@ fn main() {
         if let Err(e) = r {
             println!("\n!! {e:#}");
         }
-        println!("\nНатисніть Enter, щоб закрити вікно ...");
+        println!("\nPress Enter to close this window ...");
         let _ = std::io::stdin().read_line(&mut String::new());
         return;
     }
@@ -401,29 +401,29 @@ fn main() {
     let gui = args.mode == Mode::Bridge && !args.console;
     if gui {
         #[cfg(windows)]
-        // --from-task: нас уже запустила задача; якщо прав усе одно немає — не зациклюватись
+        // --from-task: a task already started us; if we still lack rights, do not loop
         if !elevate::is_elevated() && !std::env::args().any(|a| a == "--no-elevate" || a == "--from-task") {
-            // режим ПК має клікати й у вікна, запущені від адміністратора
+            // PC control must also click into windows running as administrator
             if elevate::instance_running() {
-                let _ = ui::already_running(); // покаже вікно вже запущеного
+                let _ = ui::already_running(); // will show the window of the instance already running
                 return;
             }
             let rest: Vec<String> = std::env::args().skip(1).collect();
             if elevate::relaunch_elevated(&rest) {
                 return;
             }
-            // UAC відхилили — працюємо без прав адміністратора
+            // UAC was declined — work without administrator rights
         }
         if ui::already_running() {
-            return; // показали вікно, яке вже працює
+            return; // showed the window that is already running
         }
         std::thread::spawn(|| {
             std::thread::sleep(Duration::from_secs(1));
             if elevate::is_elevated() {
-                log::info!("Права адміністратора: є (режим ПК клікає й у вікна від адміністратора)");
+                log::info!("Administrator rights: yes (PC control also clicks into windows running as administrator)");
                 elevate::ensure_tasks();
             } else {
-                log::info!("Права адміністратора: НЕМАЄ (запит UAC відхилено або --no-elevate)");
+                log::info!("Administrator rights: NO (UAC request declined or --no-elevate)");
                 ui::event(
                     ui::Kind::Warn,
                     "Running without administrator rights — PC control can't click in windows that run as administrator. Restart the bridge and accept the prompt.",
@@ -451,7 +451,7 @@ fn main() {
     } else {
         open_console();
     }
-    // лог за замовчуванням — logs\ поруч з exe (щоб працювало й без bat-файлу)
+    // log defaults to logs\ next to the exe (so it works without the bat file too)
     let log_path = args.log.clone().unwrap_or_else(|| {
         base_dir().join("logs").join(match args.mode {
             Mode::Bridge => "bridge_log.txt",
@@ -463,7 +463,7 @@ fn main() {
         if let Some(d) = p.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        // попередній запуск — у *_prev.txt (щоб новий запуск його не затер)
+        // previous run goes to *_prev.txt (so the new run does not overwrite it)
         if p.exists() {
             let prev = log_sibling(p, "prev");
             let _ = std::fs::remove_file(&prev);
@@ -479,14 +479,14 @@ fn main() {
         std::thread::spawn(move || {
             let mut written = 0u64;
             while let Ok(line) = lrx.recv() {
-                // файл — першим: він не блокується, на відміну від консолі
+                // file first: it does not block, unlike the console
                 if let Some(f) = file.as_mut() {
                     let _ = f.write_all(line.as_bytes());
                     written += line.len() as u64;
                 }
-                // довгий сеанс (тижні в треї): лог не росте без меж — старша половина в *_old.txt
+                // long session (weeks in the tray): the log does not grow without bound — the older half goes to *_old.txt
                 if written >= LOG_MAX_BYTES && file.is_some() {
-                    drop(file.take()); // закрити, щоб Windows дала перейменувати
+                    drop(file.take()); // close it so Windows allows the rename
                     let old = log_sibling(&path, "old");
                     let _ = std::fs::remove_file(&old);
                     let _ = std::fs::rename(&path, &old);
@@ -505,10 +505,10 @@ fn main() {
     log::set_max_level(level);
     install_panic_log();
 
-    info!("Unwired {} — {}", env!("CARGO_PKG_VERSION"), if gui { "вікно" } else { "консоль" });
+    info!("Unwired {} — {}", env!("CARGO_PKG_VERSION"), if gui { "window" } else { "console" });
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(3).enable_all().build().unwrap();
     if gui {
-        // міст — у фоні, вікно — у головному потоці
+        // bridge in the background, window on the main thread
         let minimized = args.minimized;
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         let _bridge = std::thread::Builder::new()
@@ -526,18 +526,18 @@ fn main() {
                 let _ = done_tx.send(());
             })
             .unwrap();
-        // вікно закрили — зупиняємо міст (відключити геймпади, прибрати віртуальні пристрої)
+        // window closed — stop the bridge (disconnect controllers, remove virtual devices)
         let done_rx = Arc::new(Mutex::new(done_rx));
         let shutdown = move || {
             if let Some(sh) = ui::shared() {
                 let _ = sh.stop.send(true);
             }
             let _ = done_rx.lock().recv_timeout(Duration::from_secs(8));
-            std::thread::sleep(Duration::from_millis(200)); // дописати лог
+            std::thread::sleep(Duration::from_millis(200)); // let the log finish writing
         };
         let stop_now = shutdown.clone();
         if let Err(e) = app::run(minimized, shutdown) {
-            warn!("!! вікно: {e}");
+            warn!("!! window: {e}");
             message_box(&format!("Could not open the window: {e}"));
             stop_now();
         }
@@ -554,13 +554,13 @@ fn main() {
         warn!("!! {e:#}");
     }
     rt.shutdown_timeout(Duration::from_secs(2));
-    std::thread::sleep(Duration::from_millis(200)); // дописати лог
-    // консоль створив сам exe — не закривати її, поки не прочитали
-    println!("\nГотово. Натисніть Enter, щоб закрити вікно ...");
+    std::thread::sleep(Duration::from_millis(200)); // let the log finish writing
+    // the exe created the console itself — do not close it until the user has read it
+    println!("\nDone. Press Enter to close this window ...");
     let _ = std::io::stdin().read_line(&mut String::new());
 }
 
-// ---------------------------------------------------------------------------- BT-стек
+// ---------------------------------------------------------------------------- BT stack
 struct Stack {
     host: Host,
     events: mpsc::UnboundedReceiver<HostEvent>,
@@ -570,7 +570,7 @@ struct Stack {
 enum StartError {
     Absent,
     Driver,
-    /// перезавантажили прошивку донгла — одразу пробувати знову
+    /// the dongle firmware was reloaded — try again right away
     Retry,
     Other(anyhow::Error),
 }
@@ -582,8 +582,8 @@ fn dongle_file() -> PathBuf {
     base_dir().join("data").join("ds5_dongle.json")
 }
 
-/// Відкрити донгл, запустити хост, повернути адресу, з якою сполучено контролери.
-/// handle з'єднання → міст його контролера
+/// Open the dongle, start the host, return the address the controllers are paired with.
+/// connection handle → the bridge of its controller
 pub type Router = Arc<Mutex<std::collections::HashMap<u16, Arc<Bridge>>>>;
 
 async fn start_stack(args: &Args, router: Option<Router>, reset_usb: bool) -> Result<Stack, StartError> {
@@ -594,33 +594,33 @@ async fn start_stack(args: &Args, router: Option<Router>, reset_usb: bool) -> Re
         DriverState::Fixed => tokio::time::sleep(Duration::from_secs(3)).await,
         DriverState::Ok => {
             if reset_usb {
-                info!("  USB-скид донгла ...");
+                info!("  USB reset of the dongle ...");
                 if dongle::usb_reset(vid, pid).await {
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
             }
         }
     }
-    info!("Відкриваю донгл usb:{vid:04X}:{pid:04X} ...");
+    info!("Opening dongle usb:{vid:04X}:{pid:04X} ...");
     let (d, rx) = match Dongle::open(vid, pid).await {
         Ok(x) => x,
         Err(e) if e.to_string() == "not found" => {
             if dongle::present(vid, pid).await {
                 return Err(StartError::Other(anyhow!(
-                    "донгл є, але не відкривається через WinUSB. Запустіть tools\\zadig-2.9.exe → \
+                    "dongle is present but cannot be opened via WinUSB. Run tools\\zadig-2.9.exe → \
                      USB2.0-BT/BARROT → WinUSB."
                 )));
             }
             return Err(StartError::Absent);
         }
-        Err(e) => return Err(StartError::Other(anyhow!("не вдалося відкрити донгл: {e:#}"))),
+        Err(e) => return Err(StartError::Other(anyhow!("could not open the dongle: {e:#}"))),
     };
     let (host, mut hrx) = Host::start(d, rx, keystore());
-    if let Err(e) = tokio::time::timeout(Duration::from_secs(10), host.init()).await.map_err(|_| anyhow!("таймаут")).and_then(|r| r) {
+    if let Err(e) = tokio::time::timeout(Duration::from_secs(10), host.init()).await.map_err(|_| anyhow!("timeout")).and_then(|r| r) {
         host.shutdown();
-        return Err(StartError::Other(anyhow!("донгл не відповідає на команди ({e})")));
+        return Err(StartError::Other(anyhow!("dongle does not respond to commands ({e})")));
     }
-    // Barrot після знеструмлення: вбудована прошивка (HCI 9), з якою контролер не підключається
+    // Barrot after a power loss: built-in firmware (HCI 9), with which the controller does not connect
     static FW_TRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let ver = host.hci_version.load(std::sync::atomic::Ordering::Relaxed);
     if vid == 0x33FA && ver < 12 && cfg!(windows) {
@@ -631,29 +631,29 @@ async fn start_stack(args: &Args, router: Option<Router>, reset_usb: bool) -> Re
             tokio::time::sleep(Duration::from_millis(300)).await;
             match tokio::task::spawn_blocking(move || driver::reload_firmware(vid, pid)).await.unwrap_or(Err("?".into())) {
                 Ok(()) => {
-                    info!("  прошивку завантажено, WinUSB повернуто");
+                    info!("  firmware loaded, WinUSB restored");
                     tokio::time::sleep(Duration::from_secs(3)).await;
                 }
                 Err(e) => {
-                    warn!("  !! не вдалося перезавантажити прошивку: {e}. Переставте донгл в інший USB-порт.");
+                    warn!("  !! could not reload the firmware: {e}. Move the dongle to another USB port.");
                     ui::event(ui::Kind::Warn, "Could not reload the dongle firmware. Move the dongle to another USB port.");
                 }
             }
             return Err(StartError::Retry);
         }
-        warn!("  !! донгл досі на вбудованій прошивці — контролер може не підключитися. Переставте донгл в інший USB-порт.");
+        warn!("  !! dongle is still on the built-in firmware — the controller may not connect. Move the dongle to another USB port.");
         ui::event(ui::Kind::Warn, "The dongle still runs its old firmware — controllers may not connect. Move it to another USB port.");
     }
     if ver >= 12 {
-        FW_TRIED.store(false, std::sync::atomic::Ordering::Relaxed); // наступного разу знову можна
+        FW_TRIED.store(false, std::sync::atomic::Ordering::Relaxed); // can try again next time
     }
     keep_address(&host).await;
     info!(
-        "Донгл готовий ({}), зайвих байтів Barrot викинуто: {}",
+        "Dongle ready ({}), extra Barrot bytes dropped: {}",
         host.local_address(),
         dongle::BARROT_DROPPED.load(std::sync::atomic::Ordering::Relaxed)
     );
-    // HID-дані йдуть одразу в міст, решта подій — у головний цикл
+    // HID data goes straight to the bridge, the remaining events to the main loop
     let (tx, events) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         while let Some(ev) = hrx.recv().await {
@@ -682,41 +682,41 @@ async fn start_stack(args: &Args, router: Option<Router>, reset_usb: bool) -> Re
     Ok(Stack { host, events, restarts: 0 })
 }
 
-/// Контролер шукає донгл за адресою, з якою його сполучили. Windows-драйвер Barrot змінює її,
-/// коли донгл потрапляє в новий порт — повертаємо збережену.
+/// The controller looks for the dongle by the address it was paired with. The Barrot Windows driver changes it
+/// when the dongle lands in a new port — restore the saved one.
 async fn keep_address(host: &Host) {
     let Some(want) = keys::load_dongle_address(&dongle_file()) else { return };
     let have = host.local_address();
     if have == want {
         return;
     }
-    info!("  Адреса донгла змінилась ({have}) — повертаю {want}, з якою сполучено контролер ...");
+    info!("  Dongle address changed ({have}) — restoring {want}, the one the controller is paired with ...");
     let mut now = have;
     if let Err(e) = host.barrot_set_address(want).await {
-        warn!("  !! не вдалося змінити адресу: {e}");
+        warn!("  !! could not change the address: {e}");
         return;
     }
     if let Ok(a) = host.read_bd_addr().await {
         now = a;
     }
     if now != want {
-        // деяким чипам потрібен Reset
+        // some chips need a Reset
         if tokio::time::timeout(Duration::from_secs(10), host.init()).await.is_ok() {
             now = host.local_address();
         }
     }
     if now == want {
-        info!("  адресу повернуто");
+        info!("  address restored");
     } else {
         warn!(
-            "  !! донгл лишився з адресою {now}. Контролер його не знайде — сполучіть заново (pair.bat) \
-             або поверніть донгл у старий порт."
+            "  !! dongle kept the address {now}. The controller will not find it — pair again (pair.bat) \
+             or put the dongle back in the old port."
         );
     }
 }
 
-/// Чекаємо контролер: він підключається сам (PS) або ми його кличемо (`chase`).
-/// Повертає handle з відкритими HID-каналами.
+/// Wait for the controller: it connects by itself (PS) or we call it (`chase`).
+/// Returns a handle with the HID channels open.
 async fn connect_controller(
     stack: &mut Stack,
     stop: &mut watch::Receiver<bool>,
@@ -726,8 +726,8 @@ async fn connect_controller(
     let host = stack.host.clone();
     host.set_connectable(true).await?;
     match chase {
-        Some((_, s)) => info!("Контролер зник зі зв'язку — кличу його {s} с (або натисніть PS) ..."),
-        None => info!("Чекаю на DualSense — натисніть кнопку PS ..."),
+        Some((_, s)) => info!("Controller lost contact — calling it for {s} s (or press PS) ..."),
+        None => info!("Waiting for DualSense — press the PS button ..."),
     }
     let mut pager = chase.map(|(addr, secs)| {
         let h = host.clone();
@@ -738,7 +738,7 @@ async fn connect_controller(
                 attempt += 1;
                 match h.create_connection(addr, Duration::from_secs(4)).await {
                     Ok(handle) => {
-                        info!("  контролер відгукнувся на виклик (спроба {attempt})");
+                        info!("  controller answered the call (attempt {attempt})");
                         let r: Result<()> = async {
                             h.authenticate(handle).await?;
                             h.encrypt(handle).await?;
@@ -748,12 +748,12 @@ async fn connect_controller(
                         }
                         .await;
                         if let Err(e) = r {
-                            info!("  !! після виклику: {e}");
+                            info!("  !! after the call: {e}");
                             h.disconnect(handle, 0x13).await;
                         }
                         return attempt;
                     }
-                    // пауза: донгл знову слухає ефір, і натиснутий PS проходить одразу
+                    // pause: the dongle listens to the air again, and a pressed PS gets through right away
                     Err(_) => tokio::time::sleep(Duration::from_secs(2)).await,
                 }
             }
@@ -769,28 +769,28 @@ async fn connect_controller(
                 Some(HostEvent::HidReady { handle }) => {
                     let ms = |t: Instant| t.duration_since(t_wait).as_millis();
                     match t_acl {
-                        Some(a) => info!("  з'єднання: радіо {} мс після початку очікування, HID-канали ще за {} мс",
+                        Some(a) => info!("  connection: radio {} ms after the wait began, HID channels another {} ms",
                             ms(a), Instant::now().duration_since(a).as_millis()),
-                        None => info!("  з'єднання: {} мс", ms(Instant::now())),
+                        None => info!("  connection: {} ms", ms(Instant::now())),
                     }
                     break Some(handle)
                 }
                 Some(HostEvent::Connected { addr, .. }) => {
                     t_acl = Some(Instant::now());
-                    log::debug!("ACL від {addr}")
+                    log::debug!("ACL from {addr}")
                 }
-                Some(HostEvent::Disconnected { addr, reason, .. }) => log::debug!("{addr} відключився ({})", hci::error_name(reason)),
+                Some(HostEvent::Disconnected { addr, reason, .. }) => log::debug!("{addr} disconnected ({})", hci::error_name(reason)),
                 Some(_) => {}
-                None => bail!("донгл від'єднано"),
+                None => bail!("dongle disconnected"),
             },
             _ = stop.changed() => break None,
-            r = lost.changed() => if r.is_err() || *lost.borrow() { bail!("донгл від'єднано") },
+            r = lost.changed() => if r.is_err() || *lost.borrow() { bail!("dongle disconnected") },
             r = async { pager.as_mut().unwrap().await }, if pager.is_some() => {
                 let attempts = r.unwrap_or(0);
                 if let Some(s) = stats { s.add("page_attempts", attempts as u64) }
                 pager = None;
                 if !host.handles().iter().any(|h| host.hid_open(*h)) {
-                    info!("Контролер не відгукнувся — натисніть PS, щоб підключити його.");
+                    info!("Controller did not answer — press PS to connect it.");
                 }
             }
         }
@@ -799,24 +799,24 @@ async fn connect_controller(
         p.abort();
     }
     let Some(handle) = handle else { return Ok(None) };
-    // поки контролер підключений, сканування не потрібне — не забираємо в нього ефір
+    // while a controller is connected, no scanning is needed — do not take the air away from it
     let _ = host.set_connectable(false).await;
     tune_link(&host, handle).await;
     Ok(Some(handle))
 }
 
-/// Після підключення: донгл — master, без sniff, швидке виявлення обриву.
+/// After connecting: the dongle is master, no sniff, fast link-loss detection.
 async fn tune_link(host: &Host, handle: u16) {
     let mut p = handle.to_le_bytes().to_vec();
     p.extend_from_slice(&1u16.to_le_bytes());
     let _ = host.command(hci::OP_WRITE_LINK_POLICY, &p).await;
-    // Роль міняємо у фоні й не одразу: щойно відкрились канали HID, геймпад ще веде
-    // власні LMP-процедури, і зустрічна зміна ролі на Barrot інколи рве з'єднання.
+    // We switch the role in the background and not immediately: right after the HID channels open the controller is still running
+    // its own LMP procedures, and a counter role switch on Barrot sometimes drops the connection.
     let h = host.clone();
     tokio::spawn(async move { become_central(&h, handle).await });
     let (addr, role) = host.connection(handle).unwrap_or_default();
     info!(
-        "DualSense підключився: {addr}, роль донгла {}",
+        "DualSense connected: {addr}, dongle role {}",
         if role == hci::ROLE_CENTRAL { "CENTRAL" } else { "PERIPHERAL" }
     );
     if keys::load_dongle_address(&dongle_file()).is_none() {
@@ -824,7 +824,7 @@ async fn tune_link(host: &Host, handle: u16) {
     }
 }
 
-/// Донгл стає головним (до двох спроб), потім ставимо supervision timeout — це може лише головний.
+/// The dongle becomes master (up to two attempts), then we set the supervision timeout — only the master can do that.
 async fn become_central(host: &Host, handle: u16) {
     for attempt in 0..2 {
         tokio::time::sleep(Duration::from_millis(if attempt == 0 { 400 } else { 1000 })).await;
@@ -845,20 +845,20 @@ async fn become_central(host: &Host, handle: u16) {
     }
     let Some((_, role)) = host.connection(handle) else { return };
     if role != hci::ROLE_CENTRAL {
-        info!("  донгл лишився підлеглим — зв'язок працює, але без швидкого виявлення обриву");
+        info!("  dongle stayed slave — the link works, but without fast link-loss detection");
         return;
     }
-    // Головний сам обирає довжину радіопакетів. Після зміни ролі Barrot лишає обмеження,
-    // яке поставив геймпад, і повні аудіопакети (547 байт) не пролазять — дозволяємо всі.
+    // The master picks the radio packet length itself. After the role switch Barrot keeps the restriction
+    // the controller set, and full audio packets (547 bytes) do not fit — allow all of them.
     let mut p = handle.to_le_bytes().to_vec();
     p.extend_from_slice(&0xCC18u16.to_le_bytes());
     if let Err(e) = host.command(hci::OP_CHANGE_CONNECTION_PACKET_TYPE, &p).await {
-        info!("  (не вдалося змінити типи пакетів: {e})");
+        info!("  (could not change the packet types: {e})");
     }
     let mut p = handle.to_le_bytes().to_vec();
     p.extend_from_slice(&((LINK_SUPERVISION_S / 0.000625) as u16).to_le_bytes());
     if let Err(e) = host.command_ok(hci::OP_WRITE_LINK_SUPERVISION_TIMEOUT, &p).await {
-        info!("  (не вдалося змінити supervision timeout: {e})");
+        info!("  (could not change the supervision timeout: {e})");
     }
 }
 
@@ -866,24 +866,24 @@ async fn wait_or_stop(stop: &mut watch::Receiver<bool>, secs: u64) {
     let _ = tokio::time::timeout(Duration::from_secs(secs), stop.changed()).await;
 }
 
-// ---------------------------------------------------------------------------- сполучення
+// ---------------------------------------------------------------------------- pairing
 async fn run_pair(args: Args) -> Result<()> {
     let mut s = match start_stack(&args, None, false).await {
         Ok(s) => s,
-        Err(StartError::Absent) => bail!("донгл не знайдено"),
-        Err(StartError::Driver) => bail!("донгл тримає драйвер Windows"),
-        Err(StartError::Retry) => bail!("прошивку донгла перезавантажено — запустіть ще раз"),
+        Err(StartError::Absent) => bail!("dongle not found"),
+        Err(StartError::Driver) => bail!("dongle is held by a Windows driver"),
+        Err(StartError::Retry) => bail!("dongle firmware was reloaded — run again"),
         Err(StartError::Other(e)) => return Err(e),
     };
     let host = s.host.clone();
-    info!("Затисніть Create + PS, поки лайтбар не почне швидко блимати. Шукаю ...");
+    info!("Hold Create + PS until the light bar blinks fast. Searching ...");
     host.start_inquiry(30).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
     let addr = loop {
         match tokio::time::timeout_at(deadline, s.events.recv()).await {
             Ok(Some(HostEvent::InquiryResult { addr, cod, rssi, name })) => {
                 let ds = ds5::is_dualsense(cod, name.as_deref());
-                info!("  знайдено {addr} CoD=0x{cod:06X} rssi={rssi} name={name:?}{}", if ds { "  <-- DualSense" } else { "" });
+                info!("  found {addr} CoD=0x{cod:06X} rssi={rssi} name={name:?}{}", if ds { "  <-- DualSense" } else { "" });
                 if ds {
                     break addr;
                 }
@@ -892,25 +892,25 @@ async fn run_pair(args: Args) -> Result<()> {
             Ok(Some(_)) => {}
             Ok(None) | Err(_) => {
                 host.shutdown();
-                bail!("DualSense у режимі сполучення не знайдено");
+                bail!("no DualSense in pairing mode found");
             }
         }
     };
     host.cancel_inquiry().await;
     host.set_pairing(Some(addr));
-    info!("Підключаюсь до {addr} ...");
+    info!("Connecting to {addr} ...");
     let handle = host.create_connection(addr, Duration::from_secs(15)).await?;
-    info!("Сполучаюсь ...");
+    info!("Pairing ...");
     host.authenticate(handle).await?;
     host.encrypt(handle).await?;
     keys::save_dongle_address(&dongle_file(), host.local_address());
-    info!("Сполучено, ключ збережено. Відкриваю HID-канали ...");
+    info!("Paired, key saved. Opening HID channels ...");
     host.l2cap_connect(handle, PSM_HID_CONTROL).await?;
     host.l2cap_connect(handle, PSM_HID_INTERRUPT).await?;
     let b = Bridge::new(1.0, 48);
     b.attach_link(host.clone(), handle);
     b.send_lightbar((0, 255, 0), 0x04);
-    info!("Готово! Лайтбар має стати зеленим. Тепер запустіть міст (run_bridge.bat) і натисніть PS.");
+    info!("Done! The light bar should turn green. Now start the bridge (run_bridge.bat) and press PS.");
     tokio::time::sleep(Duration::from_secs(2)).await;
     host.disconnect(handle, 0x13).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -918,13 +918,13 @@ async fn run_pair(args: Args) -> Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------- BT-тест
+// ---------------------------------------------------------------------------- BT test
 async fn run_bt_test(args: Args) -> Result<()> {
     let mut s = match start_stack(&args, None, false).await {
         Ok(s) => s,
-        Err(StartError::Absent) => bail!("донгл не знайдено"),
-        Err(StartError::Driver) => bail!("донгл тримає драйвер Windows"),
-        Err(StartError::Retry) => bail!("прошивку донгла перезавантажено — запустіть ще раз"),
+        Err(StartError::Absent) => bail!("dongle not found"),
+        Err(StartError::Driver) => bail!("dongle is held by a Windows driver"),
+        Err(StartError::Retry) => bail!("dongle firmware was reloaded — run again"),
         Err(StartError::Other(e)) => return Err(e),
     };
     let (stop_tx, mut stop) = watch::channel(false);
@@ -937,7 +937,7 @@ async fn run_bt_test(args: Args) -> Result<()> {
     let b = Bridge::new(1.0, 48);
     b.attach_link(host.clone(), handle);
     b.send_lightbar((0, 0, 255), 0x04);
-    info!("Міряю {} с ...", args.seconds);
+    info!("Measuring for {} s ...", args.seconds);
     let t0 = Instant::now();
     let (mut count, mut bad, mut last) = (0u64, 0u64, Instant::now());
     let colors = [(255, 0, 0), (0, 255, 0), (0, 0, 255)];
@@ -949,13 +949,13 @@ async fn run_bt_test(args: Args) -> Result<()> {
                 Some(HostEvent::Interrupt { data, .. }) => {
                     if data.len() == 79 && data[1] == 0x31 && ds5::crc_ok(ds5::IN_SEED, &data[1..]) { count += 1 } else { bad += 1 }
                 }
-                Some(HostEvent::Disconnected { reason, .. }) => { info!("відключився: {}", hci::error_name(reason)); break }
+                Some(HostEvent::Disconnected { reason, .. }) => { info!("disconnected: {}", hci::error_name(reason)); break }
                 Some(_) => {}
                 None => break,
             }
         }
         if last.elapsed() >= Duration::from_secs(1) {
-            info!("{:4.0} с | {count:4} звітів/с | криві {bad} | ACL pending {}", t0.elapsed().as_secs_f32(), host.acl_pending(handle));
+            info!("{:4.0} s | {count:4} reports/s | bad {bad} | ACL pending {}", t0.elapsed().as_secs_f32(), host.acl_pending(handle));
             count = 0;
             last = Instant::now();
             ci = (ci + 1) % 3;
@@ -981,10 +981,10 @@ mod tests {
         run_restarting("test", Duration::ZERO, || {
             runs += 1;
             if runs < 3 {
-                panic!("навмисна паніка {runs}");
+                panic!("deliberate panic {runs}");
             }
         });
-        assert_eq!(runs, 3, "двічі перезапущено, втретє завершився сам");
+        assert_eq!(runs, 3, "restarted twice, finished on its own the third time");
     }
 
     #[test]
@@ -994,11 +994,11 @@ mod tests {
         let r = std::thread::spawn(move || {
             let mut g = m2.lock();
             *g = 2;
-            panic!("паніка з м'ютексом у руках");
+            panic!("panic with the mutex held");
         })
         .join();
         assert!(r.is_err());
-        assert_eq!(*m.lock(), 2, "інші потоки й далі працюють з даними");
+        assert_eq!(*m.lock(), 2, "other threads keep working with the data");
     }
 
     #[test]

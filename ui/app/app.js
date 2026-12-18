@@ -1,19 +1,19 @@
-// Unwired — інтерфейс вікна. Дані: подія `state` (знімок стану) і `input` (живий інпут ~60/с)
-// від app.rs; дії — invoke(...). Без Tauri (звичайний браузер) працює на демо-даних.
+// Unwired window UI. Data: the `state` event (a state snapshot) and `input` (live input, ~60/s)
+// from app.rs; actions go through invoke(...). Without Tauri (a plain browser) it runs on demo data.
 'use strict';
 
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-// колір лайтбара гравця на малюнку (у самому інтерфейсі кольору гравця немає)
+// the player's light bar colour on the drawing (the rest of the UI has no player colour)
 const PLAYER_UI = ['#3d6fe0', '#e0473f', '#3fb46e', '#c84fc8'];
-// світлодіоди гравця під тачпадом, як на самому DualSense
+// player LEDs under the touchpad, as on the DualSense itself
 const PLAYER_LEDS = [[0, 0, 1, 0, 0], [0, 1, 0, 1, 0], [1, 0, 1, 0, 1], [1, 1, 0, 1, 1]];
 const SWATCHES = ['#ffffff', '#ff5a00', '#ffdc00', '#00ff78', '#00c8ff', '#ff0078', '#9b5cff'];
 
-// ---------------------------------------------------------------- міст до Rust (або демо)
+// ---------------------------------------------------------------- bridge to Rust (or demo)
 const TAURI = window.__TAURI__;
-// демо-режим (без Tauri) приймає параметри адреси, див. demoApi
+// demo mode (no Tauri) takes URL parameters, see demoApi
 const DEMO = new URLSearchParams(location.search);
 const api = TAURI ? {
   invoke: (c, a) => TAURI.core.invoke(c, a),
@@ -21,19 +21,19 @@ const api = TAURI ? {
   win: TAURI.window.getCurrentWindow(),
 } : demoApi();
 
-// ---------------------------------------------------------------- стан
-let S = null;               // останній знімок
-let sel = 0;                // вибраний слот
+// ---------------------------------------------------------------- state
+let S = null;               // latest snapshot
+let sel = 0;                // selected slot
 let page = 'controllers';
-let pads = [];              // живий інпут по слотах
+let pads = [];              // live input per slot
 const trig = ['off', 'off', 'off', 'off'];
 const lightbar = [null, null, null, null];
-let chordRec = null;        // запис комбінації: максимум натиснутих кнопок
+let chordRec = null;        // chord recording: the most buttons held at once
 let seenEvents = 0;
 let forgetAddr = null;
 let prevConnected = [false, false, false, false];
 
-// ---------------------------------------------------------------- рамка вікна і навігація
+// ---------------------------------------------------------------- title bar and navigation
 $('#wMin').onclick = () => api.win.minimize();
 $('#wMax').onclick = () => api.win.toggleMaximize();
 $('#wClose').onclick = () => api.win.close();
@@ -64,7 +64,7 @@ function markSection() {
   $$('#subnav button').forEach(b => b.classList.toggle('on', b.dataset.go === cur));
 }
 
-// ---------------------------------------------------------------- дії
+// ---------------------------------------------------------------- actions
 $('#pairBtn').onclick = () => api.invoke('pair');
 $('#cancelPair').onclick = () => api.invoke('cancel_pair');
 $('#disconnectBtn').onclick = () => api.invoke('disconnect', { slot: sel });
@@ -92,7 +92,7 @@ function saveSettings(patch) {
   render();
 }
 
-// лайтбар
+// light bar
 function buildSwatches() {
   const row = $('#swatches'); row.innerHTML = '';
   const cur = lightbar[sel];
@@ -110,7 +110,7 @@ function applyLightbar() { $('#app').style.setProperty('--lb', lightbar[sel] ?? 
 const rgbHex = a => '#' + a.map(x => x.toString(16).padStart(2, '0')).join('');
 const hexRgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
 
-// профілі
+// game profiles
 $('#addProf').onclick = addProfile;
 $('#newProf').addEventListener('keydown', e => { if (e.key === 'Enter') addProfile(); });
 $('#newProf').addEventListener('focus', async () => {
@@ -125,15 +125,15 @@ function addProfile() {
   $('#newProf').value = '';
 }
 
-// ---------------------------------------------------------------- події від моста
+// ---------------------------------------------------------------- events from the bridge
 api.listen('state', s => { S = s; onState(); });
 api.listen('input', p => { pads = []; p.forEach(x => pads[x.slot] = x); onInput(); });
 api.invoke('get_snapshot').then(s => { S = s; onState(); });
 
 function onState() {
-  // щойно підключений геймпад — показати його, якщо зараз вибрано порожній слот
+  // a newly connected controller: show it if an empty slot is selected
   S.slots.forEach((v, i) => { if (v.connected && !prevConnected[i] && !S.slots[sel].connected) sel = i; prevConnected[i] = v.connected; });
-  // нові події журналу — тост і позначка
+  // new activity events: a toast and a badge
   const n = S.events.length;
   if (seenEvents && n > seenEvents) {
     const e = S.events[n - 1];
@@ -144,7 +144,7 @@ function onState() {
   render();
 }
 
-// ---------------------------------------------------------------- малювання
+// ---------------------------------------------------------------- rendering
 function render() {
   if (!S) return;
   $('#ver').textContent = S.version;
@@ -230,7 +230,7 @@ function renderController() {
   renderMeta();
 }
 
-// один рядок замість «чипів»: усе, що треба знати про зв'язок
+// one line instead of chips: everything worth knowing about the link
 function renderMeta() {
   const v = S.slots[sel], p = pads[sel];
   const sep = '&nbsp;&nbsp;·&nbsp;&nbsp;';
@@ -278,11 +278,11 @@ function renderProfiles() {
   }
 }
 
-// --- налаштування (будуються один раз, далі лише оновлюються значення)
+// --- settings (built once, then only the values are updated)
 const setRow = (t, d, ctl, id = '') => `<div class="r" ${id ? `id="${id}"` : ''}><div><b>${t}</b><em>${d}</em></div><div class="c">${ctl}</div></div>`;
 const tog = key => `<button class="toggle" data-tog="${key}" role="switch"><i></i><span></span></button>`;
 const segs = (key, opts) => `<div class="seg" data-seg="${key}">${opts.map(([v, l]) => `<button data-v="${v}">${l}</button>`).join('')}</div>`;
-// повзунок: позначки на мінімумі, значенні «як по кабелю» і максимумі
+// slider: ticks at the minimum, the wired-equivalent value and the maximum
 const rng = (id, min, max, step, ticks) => `<div class="rng"><div class="tr"><input type="range" id="${id}" min="${min}" max="${max}" step="${step}">${ticks.map(([v, l]) => `<s data-l="${l}" style="left:calc(2px + (100% - 4px) * ${(v - min) / (max - min)})"></s>`).join('')}</div><output id="${id}v"></output></div>`;
 const sec = (id, t) => `<h2 class="sec-h" id="${id}">${t}</h2>`;
 
@@ -394,7 +394,7 @@ function renderModals() {
   if (p) $('#pairStatus').textContent = p.found ? `Found ${p.found}, pairing…` : `Searching… ${p.secs_left} s`;
 }
 
-// ---------------------------------------------------------------- живий інпут
+// ---------------------------------------------------------------- live input
 const axes = {};
 function mkAxes(id, names) { $(id).innerHTML = names.map(n => `<div class="axis"><div class="k">${n}</div><div class="v">0.00</div><div class="meter"><i></i></div></div>`).join(''); axes[id] = $$(id + ' .axis'); }
 mkAxes('#gyro', ['Pitch', 'Yaw', 'Roll']); mkAxes('#accel', ['X', 'Y', 'Z']);
@@ -407,7 +407,7 @@ const signed = v => (v < -0.005 ? '−' : v > 0.005 ? '+' : '') + Math.abs(v).to
 const btnEls = [...Array(19)].map((_, i) => document.getElementById('b' + i));
 
 function onInput() {
-  // запис комбінації для режиму ПК: найбільше одночасно натиснутих кнопок, потім усі відпущено
+  // chord recording for PC control: the most buttons held at once, then all released
   if (chordRec !== null) {
     const now = pads.reduce((m, p) => m | (p ? p.buttons : 0), 0);
     const pc = x => x.toString(2).replace(/0/g, '').length;
@@ -447,7 +447,7 @@ function onInput() {
   renderMeta();
 }
 
-// ---------------------------------------------------------------- дрібниці
+// ---------------------------------------------------------------- helpers
 let tt;
 function toast(text, kind = 'good') {
   $('#toastText').textContent = text;
@@ -458,8 +458,8 @@ function fmtDur(s) { const h = s / 3600 | 0, m = s / 60 % 60 | 0; return h ? `${
 function fmtClock(s) { return `${s / 60 | 0}:${String(s % 60).padStart(2, '0')}`; }
 function fmtUp(s) { const h = s / 3600 | 0, m = s / 60 % 60 | 0, x = String(s % 60).padStart(2, '0'); return h ? `${h}:${String(m).padStart(2, '0')}:${x}` : `${m}:${x}`; }
 
-// ---------------------------------------------------------------- демо без Tauri
-// Демо-режим (звичайний браузер) приймає параметри адреси — для скріншотів README:
+// ---------------------------------------------------------------- demo without Tauri
+// Demo mode (a plain browser) takes URL parameters, for the README screenshots:
 // ?page=settings|profiles|activity  &tab=motion|link  &slot=0..3  &pair  &game  &scroll=g-pc
 if (!TAURI) setTimeout(() => {
   if (DEMO.has('slot')) { sel = +DEMO.get('slot'); render(); }

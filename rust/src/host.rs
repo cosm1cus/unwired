@@ -1,5 +1,5 @@
-//! Мінімальний BR/EDR-хост: HCI-команди з чергою, з'єднання, безпека (SSP, ключі),
-//! L2CAP (сигналізація + канали), HID-канали DualSense, мінімальний SDP.
+//! Minimal BR/EDR host: queued HCI commands, connections, security (SSP, keys),
+//! L2CAP (signaling + channels), DualSense HID channels, minimal SDP.
 
 use crate::dongle::{Dongle, DongleRx};
 use crate::hci::{self, le16, Addr};
@@ -18,7 +18,7 @@ pub const PSM_HID_CONTROL: u16 = 0x0011;
 pub const PSM_HID_INTERRUPT: u16 = 0x0013;
 const OUR_MTU: u16 = 1024;
 
-/// Події для застосунку.
+/// Events for the application.
 #[derive(Debug)]
 pub enum HostEvent {
     Connected { handle: u16, addr: Addr },
@@ -57,7 +57,7 @@ pub struct Conn {
     pub encrypted: bool,
     rx_buf: Vec<u8>,
     rx_need: usize,
-    channels: HashMap<u16, Channel>, // за нашим (local) CID
+    channels: HashMap<u16, Channel>, // by our (local) CID
     next_cid: u16,
     sig_id: u8,
     hid_ready_sent: bool,
@@ -105,17 +105,17 @@ struct State {
     auth_waiters: HashMap<u16, oneshot::Sender<u8>>,
     enc_waiters: HashMap<u16, oneshot::Sender<u8>>,
     chan_waiters: HashMap<(u16, u16), oneshot::Sender<Result<()>>>,
-    /// адреса, яку зараз сполучаємо заново (для неї — без старого ключа)
+    /// address being re-paired right now (no old key for it)
     pairing: Option<Addr>,
-    /// Role Change приходить ще до Connection Complete — запам'ятовуємо
+    /// Role Change arrives before Connection Complete — remember it
     early_roles: HashMap<Addr, u8>,
-    /// коли в останнє не вдалася зміна ролі з цим геймпадом
+    /// when the last role change with this controller failed
     role_failed: HashMap<Addr, Instant>,
-    /// чи має донгл слухати ефір (останнє, що просили через set_connectable)
+    /// whether the dongle should listen on air (the last thing requested via set_connectable)
     scan_on: bool,
 }
 
-/// Мітка часу для логу підключень (секунди від старту).
+/// Timestamp for the connection log (seconds since start).
 fn ts() -> String {
     static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     format!("[{:8.3}]", T0.get_or_init(Instant::now).elapsed().as_secs_f64())
@@ -130,7 +130,7 @@ pub struct Host {
     ev_tx: mpsc::UnboundedSender<HostEvent>,
     keys: KeyStore,
     pub local_addr: Arc<Mutex<Addr>>,
-    /// версія HCI донгла (Barrot: 12 — з прошивкою від Windows-драйвера, 9 — вбудована)
+    /// dongle HCI version (Barrot: 12 — with firmware from the Windows driver, 9 — built-in)
     pub hci_version: Arc<std::sync::atomic::AtomicU8>,
     tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
@@ -163,7 +163,7 @@ impl Host {
             tasks: Arc::new(Mutex::new(Vec::new())),
         };
 
-        // Команди — по одній (як Bumble), чекаємо Command Complete/Status до 3 с.
+        // Commands one at a time (like Bumble), waiting for Command Complete/Status for up to 3 s.
         {
             let h = host.clone();
             let t = tokio::spawn(async move {
@@ -176,15 +176,15 @@ impl Host {
                     if done.is_err() {
                         let p = h.st.lock().pending_cmd.take();
                         if let Some((op, Some(tx))) = p {
-                            let _ = tx.send(Err(anyhow!("команда {op:#06x}: немає відповіді від донгла")));
+                            let _ = tx.send(Err(anyhow!("command {op:#06x}: no response from the dongle")));
                         }
-                        warn!("HCI: команда {:#06x} без відповіді", req.opcode);
+                        warn!("HCI: command {:#06x} got no response", req.opcode);
                     }
                 }
             });
             host.tasks.lock().push(t);
         }
-        // Події та ACL
+        // Events and ACL
         {
             let h = host.clone();
             let DongleRx { mut events, mut acl } = rx;
@@ -201,7 +201,7 @@ impl Host {
         (host, ev_rx)
     }
 
-    /// Зупинити хост і звільнити донгл.
+    /// Stop the host and release the dongle.
     pub fn shutdown(&self) {
         for t in self.tasks.lock().drain(..) {
             t.abort();
@@ -218,41 +218,41 @@ impl Host {
     pub async fn usb_reset(&self) {
         self.dongle.reset().await
     }
-    /// Сполучаємо цю адресу заново: на запит ключа відповідаємо «немає» (лише для неї).
+    /// Re-pair this address: answer the key request with "none" (for this address only).
     pub fn set_pairing(&self, addr: Option<Addr>) {
         self.st.lock().pairing = addr;
     }
 
-    /// Як часто донгл слухає ефір: (інтервал, вікно) у одиницях 0.625 мс.
+    /// How often the dongle listens on air: (interval, window) in units of 0.625 ms.
     pub async fn set_page_scan_activity(&self, interval: u16, window: u16) {
         let mut p = interval.to_le_bytes().to_vec();
         p.extend_from_slice(&window.to_le_bytes());
         let _ = self.command(hci::OP_WRITE_PAGE_SCAN_ACTIVITY, &p).await;
     }
 
-    // ------------------------------------------------------------------ команди
-    /// Надсилає команду й чекає відповіді. Command Complete → параметри (статус першим),
-    /// Command Status → [статус].
+    // ------------------------------------------------------------------ commands
+    /// Sends a command and waits for the response. Command Complete → parameters (status first),
+    /// Command Status → [status].
     pub async fn command(&self, opcode: u16, params: &[u8]) -> Result<Vec<u8>> {
         let (tx, rx) = oneshot::channel();
         self.cmd_q
             .send(CmdReq { opcode, pkt: hci::command(opcode, params), resp: Some(tx) })
-            .map_err(|_| anyhow!("хост зупинено"))?;
-        rx.await.map_err(|_| anyhow!("хост зупинено"))?
+            .map_err(|_| anyhow!("host stopped"))?;
+        rx.await.map_err(|_| anyhow!("host stopped"))?
     }
 
-    /// Те саме, але вимагає статус 0.
+    /// Same, but requires status 0.
     pub async fn command_ok(&self, opcode: u16, params: &[u8]) -> Result<Vec<u8>> {
         let r = self.command(opcode, params).await?;
         match r.first() {
             Some(0) => Ok(r),
-            Some(s) => bail!("команда {opcode:#06x}: {} ({s:#04x})", hci::error_name(*s)),
+            Some(s) => bail!("command {opcode:#06x}: {} ({s:#04x})", hci::error_name(*s)),
             None => Ok(r),
         }
     }
 
-    /// HCI QoS Setup: попросити донгл опитувати геймпад не рідше ніж раз на `latency_us`.
-    /// latency_us = 0 — повернути «best effort» (як за замовчуванням).
+    /// HCI QoS Setup: ask the dongle to poll the controller at least once per `latency_us`.
+    /// latency_us = 0 — restore "best effort" (the default).
     pub async fn qos_setup(&self, handle: u16, latency_us: u32) -> Result<()> {
         let mut p = handle.to_le_bytes().to_vec();
         p.push(0); // unused
@@ -264,7 +264,7 @@ impl Host {
             p.extend_from_slice(&u32::MAX.to_le_bytes());
         } else {
             p.push(0x02); // guaranteed
-            p.extend_from_slice(&40_000u32.to_le_bytes()); // ~ 40 КБ/с (аудіо 26 КБ/с + інпут)
+            p.extend_from_slice(&40_000u32.to_le_bytes()); // ~ 40 KB/s (audio 26 KB/s + input)
             p.extend_from_slice(&0u32.to_le_bytes());
             p.extend_from_slice(&latency_us.to_le_bytes());
             p.extend_from_slice(&u32::MAX.to_le_bytes());
@@ -281,7 +281,7 @@ impl Host {
         self.command_ok(hci::OP_RESET, &[]).await?;
         let v = self.command_ok(hci::OP_READ_LOCAL_VERSION, &[]).await?;
         if v.len() >= 9 {
-            info!("донгл: HCI {} rev {:#06x}, LMP {} , виробник {:#06x}", v[1], le16(&v, 2), v[4], le16(&v, 5));
+            info!("dongle: HCI {} rev {:#06x}, LMP {} , manufacturer {:#06x}", v[1], le16(&v, 2), v[4], le16(&v, 5));
             self.hci_version.store(v[1], Ordering::Relaxed);
         }
         let a = self.command_ok(hci::OP_READ_BD_ADDR, &[]).await?;
@@ -291,7 +291,7 @@ impl Host {
             let mut st = self.st.lock();
             st.acl.max_len = le16(&b, 1) as usize;
             st.acl.credits = le16(&b, 4) as usize;
-            info!("ACL-буфери донгла: {} × {} байт", st.acl.credits, st.acl.max_len);
+            info!("dongle ACL buffers: {} × {} bytes", st.acl.credits, st.acl.max_len);
         }
         self.command_ok(hci::OP_SET_EVENT_MASK, &hci::EVENT_MASK).await?;
         let mut name = [0u8; 248];
@@ -300,19 +300,19 @@ impl Host {
         self.command(hci::OP_WRITE_CLASS_OF_DEVICE, &[0, 0, 0]).await?;
         self.command(hci::OP_WRITE_SIMPLE_PAIRING_MODE, &[1]).await?;
         self.command(hci::OP_WRITE_SECURE_CONNECTIONS_HOST_SUPPORT, &[1]).await?;
-        // лише role switch — без sniff/hold (sniff різко зменшує частоту звітів)
+        // role switch only — no sniff/hold (sniff sharply reduces the report rate)
         self.command_ok(hci::OP_WRITE_DEFAULT_LINK_POLICY, &1u16.to_le_bytes()).await?;
-        // Швидке підключення: переплетене сканування (дві частоти за вікно) і часті вікна —
-        // донгл слухає ефір майже безперервно, поки чекає контролер.
+        // Fast connection: interlaced scan (two frequencies per window) and frequent windows —
+        // the dongle listens on air almost continuously while it waits for the controller.
         let _ = self.command(hci::OP_WRITE_PAGE_SCAN_TYPE, &[1]).await;
-        let mut p = 0x0024u16.to_le_bytes().to_vec(); // інтервал 22.5 мс
-        p.extend_from_slice(&0x0012u16.to_le_bytes()); // вікно 11.25 мс
+        let mut p = 0x0024u16.to_le_bytes().to_vec(); // interval 22.5 ms
+        p.extend_from_slice(&0x0012u16.to_le_bytes()); // window 11.25 ms
         if let Ok(r) = self.command(hci::OP_WRITE_PAGE_SCAN_ACTIVITY, &p).await {
             if r.first() != Some(&0) {
-                debug!("page scan activity не прийнято: {:?}", r.first());
+                debug!("page scan activity not accepted: {:?}", r.first());
             }
         }
-        // власний виклик контролера — короткий (2.56 с), щоб не заважати йому підключитися самому
+        // keep our own paging of the controller short (2.56 s) so it doesn't get in the way of the controller connecting by itself
         let _ = self.command(hci::OP_WRITE_PAGE_TIMEOUT, &0x1000u16.to_le_bytes()).await;
         Ok(())
     }
@@ -328,13 +328,13 @@ impl Host {
         Ok(addr)
     }
 
-    /// Вендорська команда Barrot 0xFC80/0x0005: задає адресу донгла.
+    /// Barrot vendor command 0xFC80/0x0005: sets the dongle's address.
     pub async fn barrot_set_address(&self, addr: Addr) -> Result<()> {
         let mut p = vec![0x05, 0x00];
         p.extend_from_slice(&addr.0);
         let r = tokio::time::timeout(Duration::from_secs(2), self.command(hci::OP_BARROT_VSC, &p)).await??;
         if r.first() != Some(&0) {
-            bail!("Barrot VSC: статус {:?}", r.first());
+            bail!("Barrot VSC: status {:?}", r.first());
         }
         Ok(())
     }
@@ -349,8 +349,8 @@ impl Host {
         let (tx, rx) = oneshot::channel();
         self.st.lock().connect_waiters.insert(addr, tx);
         let mut p = addr.0.to_vec();
-        // packet types (DM/DH 1/3/5), R2, reserved, clock offset, role switch заборонено:
-        // донгл лишається master (так контролер шле звіти частіше)
+        // packet types (DM/DH 1/3/5), R2, reserved, clock offset, role switch disallowed:
+        // the dongle stays master (so the controller sends reports more often)
         p.extend_from_slice(&[0x18, 0xCC, 0x02, 0x00, 0x00, 0x00, 0x00]);
         let st = self.command(hci::OP_CREATE_CONNECTION, &p).await?;
         if st.first() != Some(&0) {
@@ -359,11 +359,11 @@ impl Host {
         }
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(r)) => r,
-            Ok(Err(_)) => bail!("перервано"),
+            Ok(Err(_)) => bail!("interrupted"),
             Err(_) => {
                 self.st.lock().connect_waiters.remove(&addr);
                 let _ = self.command(hci::OP_CREATE_CONNECTION_CANCEL, &addr.0).await;
-                bail!("контролер не відповів")
+                bail!("controller did not respond")
             }
         }
     }
@@ -374,7 +374,7 @@ impl Host {
         self.command_ok(hci::OP_AUTHENTICATION_REQUESTED, &handle.to_le_bytes()).await?;
         let s = tokio::time::timeout(Duration::from_secs(30), rx).await??;
         if s != 0 {
-            bail!("автентифікація: {}", hci::error_name(s));
+            bail!("authentication: {}", hci::error_name(s));
         }
         Ok(())
     }
@@ -390,7 +390,7 @@ impl Host {
         self.command_ok(hci::OP_SET_CONNECTION_ENCRYPTION, &p).await?;
         let s = tokio::time::timeout(Duration::from_secs(10), rx).await??;
         if s != 0 {
-            bail!("шифрування: {}", hci::error_name(s));
+            bail!("encryption: {}", hci::error_name(s));
         }
         Ok(())
     }
@@ -422,7 +422,7 @@ impl Host {
     pub fn connection(&self, handle: u16) -> Option<(Addr, u8)> {
         self.st.lock().conns.get(&handle).map(|c| (c.addr, c.role))
     }
-    /// Чи не вдалася щойно (за 3 с) зміна ролі з цим геймпадом.
+    /// Whether a role change with this controller failed just now (within 3 s).
     pub fn role_failed_recently(&self, addr: Addr) -> bool {
         self.st.lock().role_failed.get(&addr).map(|t| t.elapsed() < Duration::from_secs(3)).unwrap_or(false)
     }
@@ -438,7 +438,7 @@ impl Host {
     }
 
     // ------------------------------------------------------------------ ACL / L2CAP
-    /// Пакетів для з'єднання, ще не підтверджених донглом (у черзі + в дорозі).
+    /// Packets for the connection not yet acknowledged by the dongle (queued + in flight).
     pub fn acl_pending(&self, handle: u16) -> usize {
         let st = self.st.lock();
         st.acl.in_flight.get(&handle).copied().unwrap_or(0)
@@ -494,12 +494,12 @@ impl Host {
         self.send_signal(st, handle, 0x04, id, &d);
     }
 
-    /// Відкрити L2CAP-канал до контролера (коли ми ініціатор).
+    /// Open an L2CAP channel to the controller (when we are the initiator).
     pub async fn l2cap_connect(&self, handle: u16, psm: u16) -> Result<()> {
         let (tx, rx) = oneshot::channel();
         {
             let mut st = self.st.lock();
-            let conn = st.conns.get_mut(&handle).ok_or_else(|| anyhow!("немає з'єднання"))?;
+            let conn = st.conns.get_mut(&handle).ok_or_else(|| anyhow!("no connection"))?;
             let local = conn.next_cid;
             conn.next_cid += 1;
             conn.channels.insert(local, Channel { psm, ..Default::default() });
@@ -521,7 +521,7 @@ impl Host {
         true
     }
 
-    /// HID DATA|OUTPUT (0xA2) на interrupt-канал.
+    /// HID DATA|OUTPUT (0xA2) on the interrupt channel.
     pub fn send_interrupt(&self, handle: u16, report: &[u8]) -> bool {
         let mut p = Vec::with_capacity(1 + report.len());
         p.push(0xA2);
@@ -529,12 +529,12 @@ impl Host {
         self.send_on_psm(handle, PSM_HID_INTERRUPT, &p)
     }
 
-    /// Сирий HID-пакет на control-канал (GET_REPORT/SET_REPORT тощо).
+    /// Raw HID packet on the control channel (GET_REPORT/SET_REPORT etc.).
     pub fn send_control(&self, handle: u16, pdu: &[u8]) -> bool {
         self.send_on_psm(handle, PSM_HID_CONTROL, pdu)
     }
 
-    // ------------------------------------------------------------------ події
+    // ------------------------------------------------------------------ events
     fn emit(&self, e: HostEvent) {
         let _ = self.ev_tx.send(e);
     }
@@ -556,7 +556,7 @@ impl Host {
                         }
                     }
                     other => {
-                        debug!("Command Complete {op:#06x} без очікування");
+                        debug!("Command Complete {op:#06x} with no waiter");
                         self.st.lock().pending_cmd = other;
                         return;
                     }
@@ -588,9 +588,9 @@ impl Host {
             hci::EV_CONNECTION_REQUEST if p.len() >= 10 => {
                 let addr = Addr::from_le(&p[0..6]);
                 if p[9] == 0x01 {
-                    // На час встановлення з'єднання донгл перестає слухати ефір: інакше він
-                    // половину часу сканує, і зміна ролі зривається (ROLE_SWITCH_FAILED), після
-                    // чого Barrot сам рве зв'язок. Через 3 с слухання повертаємо.
+                    // While a connection is being established the dongle stops listening on air: otherwise it
+                    // scans half the time, and the role change fails (ROLE_SWITCH_FAILED), after
+                    // which Barrot drops the link itself. Listening is restored after 3 s.
                     let (scan, switch) = {
                         let mut st = self.st.lock();
                         st.role_failed.retain(|_, t| t.elapsed() < Duration::from_secs(30));
@@ -606,12 +606,12 @@ impl Host {
                             }
                         });
                     }
-                    // Зазвичай одразу просимо роль головного (як PS5). Якщо щойно з цим
-                    // геймпадом зміна ролі не вдалась — приймаємо як є, роль міняємо пізніше.
+                    // Normally we immediately ask for the master role (like the PS5). If a role change with this
+                    // controller just failed — accept as is and change the role later.
                     info!(
-                        "  {} {addr}: геймпад кличе донгл — приймаю{}",
+                        "  {} {addr}: controller is paging the dongle — accepting{}",
                         ts(),
-                        if switch { "" } else { " без зміни ролі (минула не вдалась)" }
+                        if switch { "" } else { " without a role change (the previous one failed)" }
                     );
                     let mut d = addr.0.to_vec();
                     d.push(if switch { hci::ROLE_CENTRAL } else { hci::ROLE_PERIPHERAL });
@@ -629,7 +629,7 @@ impl Host {
                 let waiter = self.st.lock().connect_waiters.remove(&addr);
                 if status != 0 {
                     if waiter.is_none() {
-                        info!("  {} {addr}: вхідне з'єднання не вдалося: {}", ts(), hci::err(status));
+                        info!("  {} {addr}: incoming connection failed: {}", ts(), hci::err(status));
                     }
                     if let Some(w) = waiter {
                         let _ = w.send(Err(anyhow!("{}", hci::error_name(status))));
@@ -640,7 +640,7 @@ impl Host {
                 let initiated = waiter.is_some();
                 {
                     let mut st = self.st.lock();
-                    // ми кличемо — ми master; контролер кличе — ми slave, доки не прийде Role Change
+                    // we page — we are master; the controller pages — we are slave until Role Change arrives
                     let role = st.early_roles.remove(&addr).unwrap_or(if initiated {
                         hci::ROLE_CENTRAL
                     } else {
@@ -652,7 +652,7 @@ impl Host {
                 if let Some(w) = waiter {
                     let _ = w.send(Ok(handle));
                 }
-                debug!("з'єднання {addr} handle {handle:#05x} ({})", if initiated { "ми" } else { "контролер" });
+                debug!("connection {addr} handle {handle:#05x} ({})", if initiated { "we" } else { "controller" });
                 self.emit(HostEvent::Connected { handle, addr });
             }
             hci::EV_DISCONNECTION_COMPLETE if p.len() >= 4 => {
@@ -662,7 +662,7 @@ impl Host {
                     let mut st = self.st.lock();
                     let c = st.conns.remove(&handle);
                     let fl = st.acl.in_flight.remove(&handle).unwrap_or(0);
-                    st.acl.credits += fl; // донгл звільнив буфери цього з'єднання
+                    st.acl.credits += fl; // the dongle freed this connection's buffers
                     st.acl.queue.retain(|(h, _)| *h != handle);
                     st.chan_waiters.retain(|(h, _), _| *h != handle);
                     st.auth_waiters.remove(&handle);
@@ -671,13 +671,13 @@ impl Host {
                     c
                 };
                 if let Some(c) = conn {
-                    info!("  {} {}: з'єднання закрито: {}", ts(), c.addr, hci::err(reason));
+                    info!("  {} {}: connection closed: {}", ts(), c.addr, hci::err(reason));
                     if !c.hid_ready_sent {
                         info!(
-                            "  {}: з'єднання закрилось ще до відкриття HID ({}, шифрування: {})",
+                            "  {}: connection closed before HID was opened ({}, encryption: {})",
                             c.addr,
                             hci::error_name(reason),
-                            if c.encrypted { "так" } else { "ні" }
+                            if c.encrypted { "yes" } else { "no" }
                         );
                     }
                     self.emit(HostEvent::Disconnected { handle, addr: c.addr, reason });
@@ -686,10 +686,10 @@ impl Host {
             hci::EV_ROLE_CHANGE if p.len() >= 8 => {
                 let addr = Addr::from_le(&p[1..7]);
                 info!(
-                    "  {} {addr}: зміна ролі {} — донгл {}",
+                    "  {} {addr}: role change {} — dongle {}",
                     ts(),
-                    if p[0] == 0 { "успішна".to_string() } else { format!("НЕ вдалася ({})", hci::err(p[0])) },
-                    if p[7] == hci::ROLE_CENTRAL { "головний" } else { "підлеглий" }
+                    if p[0] == 0 { "successful".to_string() } else { format!("FAILED ({})", hci::err(p[0])) },
+                    if p[7] == hci::ROLE_CENTRAL { "master" } else { "slave" }
                 );
                 if p[0] != 0 {
                     self.st.lock().role_failed.insert(addr, Instant::now());
@@ -736,7 +736,7 @@ impl Host {
                         self.command_nowait(hci::OP_LINK_KEY_REQUEST_REPLY, &d);
                     }
                     None => {
-                        info!("{addr}: ключа немає");
+                        info!("{addr}: no key");
                         self.command_nowait(hci::OP_LINK_KEY_REQUEST_NEG_REPLY, &addr.0);
                     }
                 }
@@ -746,7 +746,7 @@ impl Host {
                 let mut k = [0u8; 16];
                 k.copy_from_slice(&p[6..22]);
                 self.keys.put(addr, k, p[22]);
-                info!("{addr}: ключ сполучення збережено (тип {})", p[22]);
+                info!("{addr}: pairing key saved (type {})", p[22]);
                 self.emit(HostEvent::Paired { addr });
             }
             hci::EV_PIN_CODE_REQUEST if p.len() >= 6 => {
@@ -754,7 +754,7 @@ impl Host {
             }
             hci::EV_IO_CAPABILITY_REQUEST if p.len() >= 6 => {
                 let mut d = p[0..6].to_vec();
-                // NoInputNoOutput, без OOB, general bonding без MITM
+                // NoInputNoOutput, no OOB, general bonding without MITM
                 d.extend_from_slice(&[0x03, 0x00, 0x04]);
                 self.command_nowait(hci::OP_IO_CAPABILITY_REQUEST_REPLY, &d);
             }
@@ -763,7 +763,7 @@ impl Host {
             }
             hci::EV_SIMPLE_PAIRING_COMPLETE if p.len() >= 7 => {
                 if p[0] != 0 {
-                    warn!("сполучення не вдалося: {}", hci::error_name(p[0]));
+                    warn!("pairing failed: {}", hci::error_name(p[0]));
                 }
             }
             hci::EV_AUTHENTICATION_COMPLETE if p.len() >= 3 => {
@@ -786,7 +786,7 @@ impl Host {
             }
             hci::EV_MODE_CHANGE if p.len() >= 6 => {
                 if p[0] == 0 && p[3] == 2 {
-                    warn!("з'єднання перейшло в sniff — виходимо");
+                    warn!("connection entered sniff — exiting sniff mode");
                     self.command_nowait(hci::OP_EXIT_SNIFF_MODE, &p[1..3]);
                 }
             }
@@ -795,14 +795,14 @@ impl Host {
             }
             hci::EV_INQUIRY_COMPLETE => self.emit(HostEvent::InquiryComplete),
             hci::EV_HARDWARE_ERROR => {
-                warn!("донгл повідомив про апаратну помилку {:?}", p.first());
+                warn!("dongle reported a hardware error {:?}", p.first());
                 self.emit(HostEvent::HardwareError(p.first().copied().unwrap_or(0)));
             }
-            hci::EV_DATA_BUFFER_OVERFLOW => warn!("донгл: переповнення буфера ACL"),
+            hci::EV_DATA_BUFFER_OVERFLOW => warn!("dongle: ACL buffer overflow"),
             hci::EV_QOS_SETUP_COMPLETE if p.len() >= 21 => {
                 let u32_at = |i: usize| u32::from_le_bytes([p[i], p[i + 1], p[i + 2], p[i + 3]]);
                 info!(
-                    "  QoS від донгла: статус {:#04x}, тип {}, швидкість {} Б/с, пік {} Б/с, затримка {} мкс, розкид {} мкс",
+                    "  QoS from the dongle: status {:#04x}, type {}, rate {} B/s, peak {} B/s, latency {} µs, delay variation {} µs",
                     p[0],
                     p[4],
                     u32_at(5),
@@ -924,7 +924,7 @@ impl Host {
                     self.send_signal(st, handle, 0x03, id, &r);
                     return;
                 }
-                // повторне відкриття того самого PSM — прибираємо старий канал
+                // reopening the same PSM — remove the old channel
                 conn.channels.retain(|_, c| c.psm != psm);
                 conn.hid_ready_sent = false;
                 let local = conn.next_cid;
@@ -949,7 +949,7 @@ impl Host {
                         c.channels.remove(&scid);
                     }
                     if let Some(w) = st.chan_waiters.remove(&(handle, scid)) {
-                        let _ = w.send(Err(anyhow!("L2CAP: контролер відхилив канал ({result})")));
+                        let _ = w.send(Err(anyhow!("L2CAP: controller rejected the channel ({result})")));
                     }
                     return;
                 }
@@ -964,7 +964,7 @@ impl Host {
                 let dcid = le16(d, 0);
                 let Some(conn) = st.conns.get_mut(&handle) else { return };
                 let Some(ch) = conn.channels.get_mut(&dcid) else {
-                    // невідомий канал — Command Reject (invalid CID)
+                    // unknown channel — Command Reject (invalid CID)
                     let mut r = 0x0002u16.to_le_bytes().to_vec();
                     r.extend_from_slice(&dcid.to_le_bytes());
                     r.extend_from_slice(&0u16.to_le_bytes());
@@ -998,7 +998,7 @@ impl Host {
                     if result == 0 {
                         ch.our_cfg_done = true;
                     } else {
-                        warn!("L2CAP: контролер не прийняв налаштування каналу ({result})");
+                        warn!("L2CAP: controller did not accept the channel configuration ({result})");
                         ch.our_cfg_done = true;
                     }
                 }
@@ -1062,7 +1062,7 @@ impl Host {
             return;
         }
         ch.open = true;
-        debug!("L2CAP: канал PSM {:#06x} відкрито (MTU контролера {})", ch.psm, ch.remote_mtu);
+        debug!("L2CAP: channel PSM {:#06x} opened (controller MTU {})", ch.psm, ch.remote_mtu);
         let ready = !conn.hid_ready_sent
             && conn.channel_for_psm(PSM_HID_CONTROL).is_some()
             && conn.channel_for_psm(PSM_HID_INTERRUPT).is_some();
@@ -1077,7 +1077,7 @@ impl Host {
         }
     }
 
-    /// Мінімальний SDP-сервер: записів немає, на будь-який пошук — порожня відповідь.
+    /// Minimal SDP server: no records, an empty response to any search.
     fn on_sdp(&self, handle: u16, cid: u16, d: &[u8]) {
         if d.len() < 5 {
             return;
@@ -1123,13 +1123,13 @@ mod tests {
     #[test]
     fn eir_name_finds_complete_or_short_name() {
         assert_eq!(eir_name(&[0x05, 0x09, b'A', b'B', b'C', b'D', 0x00]).as_deref(), Some("ABCD"));
-        // спершу інший запис (прапорці), далі коротке ім'я
+        // first another record (flags), then the short name
         assert_eq!(eir_name(&[0x02, 0x01, 0x06, 0x03, 0x08, b'D', b'S']).as_deref(), Some("DS"));
     }
 
     #[test]
     fn eir_name_handles_truncated_or_empty() {
-        assert_eq!(eir_name(&[0x09, 0x09, b'A']), None, "довжина більша за дані");
+        assert_eq!(eir_name(&[0x09, 0x09, b'A']), None, "length exceeds the data");
         assert_eq!(eir_name(&[0x00, 0x09]), None);
         assert_eq!(eir_name(&[]), None);
     }

@@ -1,4 +1,4 @@
-# cargo-about: ліцензії залежностей для THIRD-PARTY-NOTICES.html у релізі
+# cargo-about: dependency licences for THIRD-PARTY-NOTICES.html in releases
 targets = ["x86_64-pc-windows-msvc"]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true

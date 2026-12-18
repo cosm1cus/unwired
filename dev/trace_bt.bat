@@ -1,4 +1,4 @@
 @echo off
-rem Міст із трасуванням: що гра шле геймпаду (logs\trace\*_bt.txt). Спершу закрийте звичайний міст.
+rem Bridge with tracing: what the game sends to the controller (logs\trace\*_bt.txt). Quit the normal bridge first.
 cd /d "%~dp0.."
 start "" "%~dp0..\unwired.exe" --trace

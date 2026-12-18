@@ -1,4 +1,4 @@
 fn main() {
-    // Tauri: вшиває інтерфейс (ui/app), іконку й маніфест Windows у exe
+    // Tauri: embeds the UI (ui/app), the icon and the Windows manifest in the exe
     tauri_build::build()
 }

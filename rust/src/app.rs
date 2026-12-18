@@ -1,10 +1,10 @@
-//! Вікно моста на Tauri 2: WebView2 + інтерфейс з ui/app (HTML/CSS/JS, вшитий у exe).
+//! The bridge window on Tauri 2: WebView2 + the interface from ui/app (HTML/CSS/JS, embedded in the exe).
 //!
-//! Міст працює у фонових потоках, вікно лише показує стан і шле команди:
-//!   • подія `state` — знімок стану (донгл, слоти, налаштування, журнал), коли він змінився;
-//!   • подія `input` — живий інпут геймпадів ~60 разів на секунду, лише поки вікно видно;
-//!   • команди (`invoke`) — сполучення, тести, налаштування тощо.
-//! Іконка в треї — теж тут; сповіщення Windows — tray.rs.
+//! The bridge runs in background threads; the window only shows state and sends commands:
+//!   • `state` event — a snapshot of the state (dongle, slots, settings, activity log) when it changes;
+//!   • `input` event — live controller input ~60 times per second, only while the window is visible;
+//!   • commands (`invoke`) — pairing, tests, settings, etc.
+//! The tray icon is here too; Windows notifications are in tray.rs.
 
 use crate::bridge::{Bridge, TestSignal, TriggerTest};
 use crate::dsu::Calib;
@@ -19,10 +19,10 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 
-/// Автозапуск питаємо в Планувальника (окремий процес) — тому лише при старті й після зміни.
+/// Autostart is queried from the Task Scheduler (a separate process), so only at startup and after a change.
 static AUTOSTART: AtomicBool = AtomicBool::new(false);
 
-// ---------------------------------------------------------------------------- знімок стану
+// ---------------------------------------------------------------------------- state snapshot
 #[derive(Serialize, Clone)]
 struct DongleDto {
     /// starting | absent | driver | firmware | ready | problem
@@ -42,7 +42,7 @@ struct SlotDto {
     connected: bool,
     since_secs: Option<u64>,
     usb_port: Option<String>,
-    /// через скільки секунд віртуальний пристрій приберуть з Windows (геймпад не повернувся)
+    /// in how many seconds the virtual device will be removed from Windows (the controller did not come back)
     detach_secs: Option<u64>,
     rate_in: u32,
     lat_in: Option<f32>,
@@ -155,7 +155,7 @@ fn snapshot() -> Snapshot {
     }
 }
 
-// ---------------------------------------------------------------------------- живий інпут
+// ---------------------------------------------------------------------------- live input
 #[derive(Serialize, Clone)]
 struct PadDto {
     slot: usize,
@@ -165,14 +165,14 @@ struct PadDto {
     ry: u8,
     l2: u8,
     r2: u8,
-    /// натиснуті кнопки, бітова маска pcmode::pressed (та сама, що для комбінацій)
+    /// pressed buttons, bit mask from pcmode::pressed (same as for chords)
     buttons: u32,
     battery: u8,
     charging: bool,
     full: bool,
     headphones: bool,
     touch: [Option<[u16; 2]>; 2],
-    /// °/с і g в осях DualSense, з калібруванням геймпада
+    /// °/s and g in DualSense axes, with the controller's calibration
     gyro: [f32; 3],
     accel: [f32; 3],
 }
@@ -209,7 +209,7 @@ fn pad(slot: usize, d: &[u8], cal: &Calib) -> Option<PadDto> {
     })
 }
 
-// ---------------------------------------------------------------------------- команди
+// ---------------------------------------------------------------------------- commands
 fn bridge(slot: usize) -> Result<Arc<Bridge>, String> {
     bridges().get(slot).cloned().ok_or_else(|| format!("no slot {slot}"))
 }
@@ -272,7 +272,7 @@ fn set_triggers(slot: usize, mode: String) -> Result<(), String> {
     Ok(())
 }
 
-/// Колір лайтбара; None — колір гравця.
+/// Light bar color; None — the player color.
 #[tauri::command]
 fn set_lightbar(slot: usize, rgb: Option<[u8; 3]>) -> Result<(), String> {
     let c = rgb.map(|[r, g, b]| (r, g, b)).unwrap_or(*PLAYER_RGB.get(slot).ok_or("bad slot")?);
@@ -297,10 +297,10 @@ fn open_log() {
 
 #[tauri::command]
 async fn set_autostart(on: bool) -> bool {
-    // schtasks — окремий процес; не в головному потоці вікна
+    // schtasks is a separate process; not on the window's main thread
     tauri::async_runtime::spawn_blocking(move || {
         if !ui::autostart_set(on) {
-            log::warn!("автозапуск: не вдалося {}", if on { "увімкнути" } else { "вимкнути" });
+            log::warn!("autostart: failed to {}", if on { "enable" } else { "disable" });
         }
         let now = ui::autostart_get();
         AUTOSTART.store(now, Ordering::Relaxed);
@@ -320,14 +320,14 @@ fn chord_name(mask: u32) -> String {
     crate::pcmode::chord_name(mask)
 }
 
-/// Поки вікно записує нову комбінацію, стара не має перемикати режим ПК.
+/// While the window is recording a new chord, the old one must not toggle PC control.
 #[tauri::command]
 fn chord_recording(on: bool) {
     let s = ui::shared().map(|s| s.settings.lock().clone()).unwrap_or_default();
     crate::pcmode::configure(s.pc_control && !on, &s.pc_chord, s.pc_speed);
 }
 
-// ---------------------------------------------------------------------------- вікно і трей
+// ---------------------------------------------------------------------------- window and tray
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
@@ -347,7 +347,7 @@ fn toggle_main(app: &AppHandle) {
     }
 }
 
-/// Підказка на іконці трею (стан слотів, заряд).
+/// Tray icon tooltip (slot state, battery).
 fn tray_tooltip() -> String {
     let Some(sh) = ui::shared() else { return TITLE.into() };
     let st = sh.status.lock().clone();
@@ -375,8 +375,8 @@ fn tray_tooltip() -> String {
     t
 }
 
-/// Потік, що годує вікно: стан — коли змінився (і раз на секунду для лічильників часу),
-/// інпут — ~60 разів на секунду; поки вікно сховане, нічого не шле.
+/// The thread that feeds the window: state — when it changed (and once a second for time counters),
+/// input — ~60 times per second; while the window is hidden it sends nothing.
 fn pump(app: AppHandle) {
     let mut last_ver = u64::MAX;
     let mut last_state = Instant::now() - Duration::from_secs(10);
@@ -410,7 +410,7 @@ fn pump(app: AppHandle) {
         let mut pads = Vec::new();
         for (i, b) in bridges().iter().enumerate() {
             if !st.get(i).copied().unwrap_or(false) {
-                cals[i] = None; // перепідключився — калібрування перечитати
+                cals[i] = None; // reconnected — re-read the calibration
                 continue;
             }
             let Some(d) = b.peek_input() else { continue };
@@ -423,8 +423,8 @@ fn pump(app: AppHandle) {
     }
 }
 
-/// Запустити вікно. `on_exit` — коли вікно закрили (Quit у треї або хрестик): зупинити міст.
-/// Повертається лише з помилкою (інакше процес завершує Tauri після `on_exit`).
+/// Start the window. `on_exit` — when the window is closed (Quit in the tray or the close button): stop the bridge.
+/// Returns only with an error (otherwise Tauri terminates the process after `on_exit`).
 pub fn run(minimized: bool, on_exit: impl FnOnce() + Send + 'static) -> Result<(), String> {
     AUTOSTART.store(ui::autostart_get(), Ordering::Relaxed);
     #[cfg(windows)]
@@ -474,7 +474,7 @@ pub fn run(minimized: bool, on_exit: impl FnOnce() + Send + 'static) -> Result<(
             tray.build(app)?;
 
             if let Some(w) = app.get_webview_window("main") {
-                // автозапуск: згорнуто в трей (або на панель задач, якщо трей вимкнено)
+                // autostart: minimized to the tray (or to the taskbar if the tray is off)
                 if !minimized {
                     let _ = w.show();
                     let _ = w.set_focus();
@@ -489,7 +489,7 @@ pub fn run(minimized: bool, on_exit: impl FnOnce() + Send + 'static) -> Result<(
         })
         .on_window_event(|w, e| {
             if let WindowEvent::Resized(_) = e {
-                // кнопка «згорнути» → у трей
+                // the "minimize" button → to the tray
                 if ui::minimize_to_tray() && w.is_minimized().unwrap_or(false) {
                     let _ = w.hide();
                 }

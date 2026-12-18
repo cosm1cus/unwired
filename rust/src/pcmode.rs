@@ -1,12 +1,12 @@
-//! Керування ПК з геймпада. Комбінація (за замовчуванням PS + L2 + R2) вмикає/вимикає режим.
-//! У режимі: лівий стік або тачпад — курсор, правий стік або два пальці на тачпаді — прокрутка,
-//! R2 / натискання тачпада — ліва кнопка, L2 — права, ✕ — Enter, ○ — Esc, хрестовина — стрілки.
-//! Поки режим увімкнений, гра бачить геймпад у спокої (стіки по центру, нічого не натиснуто).
+//! PC control from the controller. The chord (PS + L2 + R2 by default) toggles the mode.
+//! In the mode: left stick or touchpad — cursor, right stick or two fingers on the touchpad — scroll,
+//! R2 / touchpad click — left button, L2 — right, ✕ — Enter, ○ — Esc, d-pad — arrows.
+//! While the mode is on, the game sees an idle controller (sticks centered, nothing pressed).
 
 use parking_lot::Mutex;
 use std::time::{Duration, Instant};
 
-/// (назва, байт USB-інпуту, маска). Хрестовину рахуємо окремо — з «капелюшка» в байті 8.
+/// (name, USB input byte, mask). The d-pad is counted separately — from the hat in byte 8.
 const BTNS: [(&str, usize, u8); 15] = [
     ("Square", 8, 0x10),
     ("Cross", 8, 0x20),
@@ -29,11 +29,11 @@ const BIT_PS: u32 = 1 << 12;
 const BIT_TOUCH: u32 = 1 << 13;
 const BIT_CROSS: u32 = 1 << 1;
 const BIT_CIRCLE: u32 = 1 << 2;
-const BIT_DPAD0: u32 = 15; // Up, Right, Down, Left — біти 15..18
+const BIT_DPAD0: u32 = 15; // Up, Right, Down, Left — bits 15..18
 
 pub const DEFAULT_CHORD: &str = "PS + L2 + R2";
 
-/// Натиснуті кнопки як бітова маска (порядок — BTNS, далі хрестовина).
+/// Pressed buttons as a bit mask (order — BTNS, then the d-pad).
 pub fn pressed(d: &[u8]) -> u32 {
     if d.len() < 11 {
         return 0;
@@ -56,7 +56,7 @@ pub fn pressed(d: &[u8]) -> u32 {
 
 pub fn chord_name(m: u32) -> String {
     let mut v: Vec<&str> = vec![];
-    // PS першим — так звичніше читати
+    // PS first — easier to read that way
     if m & BIT_PS != 0 {
         v.push("PS");
     }
@@ -108,7 +108,7 @@ pub fn configure(enabled: bool, chord: &str, speed: f32) {
 pub struct PcState {
     pub active: bool,
     latched: bool,
-    /// кнопки, які гра не має бачити, доки їх не відпустять
+    /// buttons the game must not see until they are released
     mask: u32,
     prev: u32,
     ps_at: Option<Instant>,
@@ -123,11 +123,11 @@ pub struct PcState {
     keys: u32,
 }
 
-/// Затримка PS, щоб встигнути зібрати комбінацію, — PS не має «пролетіти» в Steam/гру.
+/// PS delay, to have time to collect the chord — PS must not "leak" into Steam/the game.
 const PS_HOLD: Duration = Duration::from_millis(200);
 
 impl PcState {
-    /// Обробити свіжий інпут. Повертає Some(увімкнено), якщо режим щойно перемкнувся.
+    /// Process fresh input. Returns Some(enabled) if the mode has just toggled.
     pub fn process(&mut self, d: &[u8]) -> Option<bool> {
         let cfg = *CFG.lock();
         let now = Instant::now();
@@ -156,7 +156,7 @@ impl PcState {
             self.release_all();
             toggled = Some(false);
         }
-        // PS із комбінації притримуємо; короткий одиночний PS потім «відтворюємо»
+        // PS from the chord is held back; a short lone PS is "replayed" later
         if !self.active && cfg.chord & BIT_PS != 0 && self.mask & BIT_PS == 0 {
             let ps = b & BIT_PS != 0;
             let was = self.prev & BIT_PS != 0;
@@ -180,7 +180,7 @@ impl PcState {
         toggled
     }
 
-    /// Що віддати грі замість справжнього інпуту.
+    /// What to give the game instead of the real input.
     pub fn filter(&self, d: &mut [u8]) {
         if d.len() < 41 {
             return;
@@ -232,11 +232,11 @@ impl PcState {
             let k = k * k;
             (x / m * k, y / m * k)
         };
-        // лівий стік — курсор
+        // left stick — cursor
         let (sx, sy) = curve(axis(d[1]), axis(d[2]), 0.12);
         self.acc.0 += sx * 1600.0 * speed * dt;
         self.acc.1 += sy * 1600.0 * speed * dt;
-        // тачпад: один палець — курсор, два — прокрутка
+        // touchpad: one finger — cursor, two — scroll
         let t0 = (d[33] & 0x80 == 0).then(|| (d[33] & 0x7F, d[34] as i32 | ((d[35] as i32 & 0x0F) << 8), (d[35] as i32 >> 4) | ((d[36] as i32) << 4)));
         let two = d[37] & 0x80 == 0;
         match (t0, two) {
@@ -262,7 +262,7 @@ impl PcState {
                 self.two_prev = None;
             }
         }
-        // правий стік — прокрутка (до ~20 «клацань» колеса на секунду)
+        // right stick — scroll (up to ~20 wheel "clicks" per second)
         let (wx, wy) = curve(axis(d[3]), axis(d[4]), 0.15);
         self.wheel.0 += wx * 120.0 * 20.0 * dt;
         self.wheel.1 -= wy * 120.0 * 20.0 * dt;
@@ -283,7 +283,7 @@ impl PcState {
         if hx != 0.0 {
             ev.wheel(hx as i32, true);
         }
-        // кнопки миші: R2/тачпад — ліва, L2 — права (з гістерезисом по ходу курка)
+        // mouse buttons: R2/touchpad — left, L2 — right (with hysteresis on the trigger travel)
         let r2_on = if self.lbtn { d[6] > 50 } else { d[6] > 110 };
         let l2_on = if self.rbtn { d[5] > 50 } else { d[5] > 110 };
         let r2 = (r2_on && b & (1 << 7) != 0) || b & BIT_TOUCH != 0;
@@ -296,7 +296,7 @@ impl PcState {
             self.rbtn = l2;
             ev.button(true, l2);
         }
-        // клавіші
+        // keys
         let want = b & (BIT_CROSS | BIT_CIRCLE | (0xF << BIT_DPAD0));
         let changed = want ^ self.keys;
         for (bit, vk) in KEYS {
@@ -308,7 +308,7 @@ impl PcState {
         ev.send();
     }
 
-    /// Відпустити все, що режим тримає натиснутим (вихід із режиму, обрив зв'язку).
+    /// Release everything the mode holds pressed (leaving the mode, link loss).
     pub fn release_all(&mut self) {
         let mut ev = Events::default();
         if self.lbtn {
@@ -329,7 +329,7 @@ impl PcState {
     }
 }
 
-// VK: Enter, Esc, стрілки
+// VK: Enter, Esc, arrows
 const KEYS: [(u32, u16); 6] = [
     (BIT_CROSS, 0x0D),
     (BIT_CIRCLE, 0x1B),
@@ -412,9 +412,9 @@ impl Events {
     fn send(self) {}
 }
 
-/// Три швидкі натискання PS (без інших кнопок) — вимкнути геймпад.
-/// Кожне натискання коротше за `MAX_HOLD`, усі три — у межах `WINDOW`; спрацьовує на відпусканні
-/// третього. Будь-яка інша кнопка разом із PS (напр. комбінація режиму ПК) скидає лічбу.
+/// Three quick PS presses (without other buttons) — turn the controller off.
+/// Each press is shorter than `MAX_HOLD`, all three within `WINDOW`; fires on the release of the
+/// third. Any other button together with PS (e.g. the PC control chord) resets the count.
 #[derive(Default)]
 pub struct TripleTap {
     prev: bool,
@@ -426,12 +426,12 @@ impl TripleTap {
     pub const MAX_HOLD: Duration = Duration::from_millis(400);
     pub const WINDOW: Duration = Duration::from_millis(1200);
 
-    /// `d` — USB-інпут DualSense. true — щойно завершилось третє швидке натискання.
+    /// `d` — DualSense USB input. true — the third quick press has just completed.
     pub fn feed(&mut self, d: &[u8], now: Instant) -> bool {
         let b = pressed(d);
         let ps = b & BIT_PS != 0;
         if b & !BIT_PS != 0 {
-            // разом з іншими кнопками — це не наш жест
+            // together with other buttons — not our gesture
             self.taps.clear();
             self.down_at = None;
             self.prev = ps;
@@ -452,7 +452,7 @@ impl TripleTap {
                         fired = true;
                     }
                 }
-                _ => self.taps.clear(), // довге утримання — не «натискання»
+                _ => self.taps.clear(), // a long hold is not a "press"
             }
         }
         self.prev = ps;
@@ -467,11 +467,11 @@ mod tests {
     fn idle() -> Vec<u8> {
         let mut d = vec![0u8; 64];
         d[0] = 0x01;
-        d[8] = 0x08; // хрестовина в спокої
+        d[8] = 0x08; // d-pad at rest
         d
     }
 
-    /// Подати послідовність (мс від старту, PS натиснуто?, інші кнопки?) — скільки разів спрацювало.
+    /// Feed a sequence (ms from start, PS pressed?, other buttons?) — how many times it fired.
     fn taps(seq: &[(u64, bool, bool)]) -> usize {
         let t0 = Instant::now();
         let mut t = TripleTap::default();
@@ -493,7 +493,7 @@ mod tests {
     fn three_quick_ps_taps_fire_once() {
         let q = [(0, true, false), (100, false, false), (250, true, false), (350, false, false), (500, true, false), (600, false, false)];
         assert_eq!(taps(&q), 1);
-        // четверте одразу після — новий відлік, не спрацьовує
+        // a fourth right after — a new count, does not fire
         let mut more = q.to_vec();
         more.extend([(750, true, false), (850, false, false)]);
         assert_eq!(taps(&more), 1);
@@ -501,13 +501,13 @@ mod tests {
 
     #[test]
     fn slow_or_long_or_chord_presses_do_not_fire() {
-        // повільно: між першим і третім > 1.2 с
+        // slow: between the first and the third > 1.2 s
         assert_eq!(taps(&[(0, true, false), (100, false, false), (700, true, false), (800, false, false), (1400, true, false), (1500, false, false)]), 0);
-        // друге натискання довге (утримання)
+        // the second press is long (hold)
         assert_eq!(taps(&[(0, true, false), (100, false, false), (200, true, false), (900, false, false), (1000, true, false), (1100, false, false)]), 0);
-        // PS разом з L2 (комбінація режиму ПК)
+        // PS together with L2 (the PC control chord)
         assert_eq!(taps(&[(0, true, false), (100, false, false), (200, true, true), (300, false, false), (400, true, false), (500, false, false)]), 0);
-        // лише два натискання
+        // only two presses
         assert_eq!(taps(&[(0, true, false), (100, false, false), (200, true, false), (300, false, false)]), 0);
     }
 
@@ -516,7 +516,7 @@ mod tests {
         let m = parse_chord(DEFAULT_CHORD);
         assert_eq!(m, BIT_PS | (1 << 6) | (1 << 7));
         assert_eq!(chord_name(m), DEFAULT_CHORD);
-        assert_eq!(parse_chord("ps+l2 + R2"), m, "регістр і пробіли не важливі");
+        assert_eq!(parse_chord("ps+l2 + R2"), m, "case and spaces do not matter");
     }
 
     #[test]
@@ -532,11 +532,11 @@ mod tests {
         let mut d = idle();
         d[8] = 0x20 | 0x08;
         assert_eq!(pressed(&d), BIT_CROSS);
-        d[8] = 0x01; // вгору-вправо
+        d[8] = 0x01; // up-right
         assert_eq!(pressed(&d), (1 << BIT_DPAD0) | (1 << (BIT_DPAD0 + 1)));
         d[8] = 0x08;
         d[10] = 0x01;
         assert_eq!(pressed(&d), BIT_PS);
-        assert_eq!(pressed(&[0u8; 5]), 0, "закороткий звіт");
+        assert_eq!(pressed(&[0u8; 5]), 0, "report too short");
     }
 }

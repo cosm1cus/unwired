@@ -1,7 +1,7 @@
-//! Трасування того, що гра робить з DualSense: output-репорти (лише змінені поля),
-//! feature-запити, керівні USB-запити (гучність, SET_INTERFACE) і рівні 4 аудіоканалів
-//! щосекунди. Один формат для двох джерел — нашого моста (--trace) і справжнього USB
-//! (запис USBPcap, --usb-trace), щоб їх можна було порівняти рядок у рядок.
+//! Trace of what the game does to the DualSense: output reports (changed fields only),
+//! feature requests, USB control requests (volume, SET_INTERFACE) and the levels of 4 audio channels
+//! every second. One format for two sources, our bridge (--trace) and real USB
+//! (USBPcap capture, --usb-trace), so they can be compared line by line.
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -10,7 +10,7 @@ use parking_lot::Mutex;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-/// Назви байтів output-репорту 0x02 (USB; індекс 0 — id репорту).
+/// Byte names of output report 0x02 (USB; index 0 is the report id).
 fn out_field(i: usize) -> String {
     match i {
         1 => "flags0".into(),
@@ -47,7 +47,7 @@ struct AudioAcc {
 pub struct Tracer {
     w: Mutex<BufWriter<File>>,
     prev_out: Mutex<Vec<u8>>,
-    out_n: Mutex<(i64, u32, u32)>, // секунда, репортів, змінених
+    out_n: Mutex<(i64, u32, u32)>, // second, reports, changed
     au: Mutex<AudioAcc>,
 }
 
@@ -66,7 +66,7 @@ impl Tracer {
         }
         let mut w = BufWriter::new(File::create(path)?);
         writeln!(w, "# {title}")?;
-        writeln!(w, "# час у секундах; OUT — лише змінені байти output-репорту 0x02; AUDIO — пік/RMS dBFS каналів 1–4 за секунду")?;
+        writeln!(w, "# time in seconds; OUT: changed bytes of output report 0x02 only; AUDIO: peak/RMS dBFS of channels 1-4 per second")?;
         Ok(Self {
             w: Mutex::new(w),
             prev_out: Mutex::new(vec![]),
@@ -86,7 +86,7 @@ impl Tracer {
             if n.0 >= 0 && n.1 > 0 {
                 let (s, a, c) = *n;
                 drop(n);
-                self.line(s as f64 + 0.999, &format!("OUT rate: {a}/с (змінених {c})"));
+                self.line(s as f64 + 0.999, &format!("OUT rate: {a}/s (changed {c})"));
                 n = self.out_n.lock();
             }
             *n = (sec, 0, 0);
@@ -97,7 +97,7 @@ impl Tracer {
         }
     }
 
-    /// Output-репорт 0x02 (з id на початку).
+    /// Output report 0x02 (with the id at the start).
     pub fn out_report(&self, t: f64, d: &[u8]) {
         let mut prev = self.prev_out.lock();
         let first = prev.is_empty();
@@ -108,7 +108,7 @@ impl Tracer {
                 if first && b == 0 {
                     continue;
                 }
-                ch.push(format!("{}={:02x}{}", out_field(i), b, if first { String::new() } else { format!("(було {p:02x})") }));
+                ch.push(format!("{}={:02x}{}", out_field(i), b, if first { String::new() } else { format!("(was {p:02x})") }));
             }
         }
         let changed = first || !ch.is_empty();
@@ -116,20 +116,20 @@ impl Tracer {
         drop(prev);
         self.rate_tick(t, changed);
         if changed {
-            self.line(t, &format!("OUT {} байт{}: {}", d.len(), if first { " (перший)" } else { "" }, ch.join(" ")));
+            self.line(t, &format!("OUT {} bytes{}: {}", d.len(), if first { " (first)" } else { "" }, ch.join(" ")));
         }
     }
 
     pub fn feature_get(&self, t: f64, rid: u8, len: usize) {
-        self.line(t, &format!("FEATURE GET {rid:#04x} → {len} байт"));
+        self.line(t, &format!("FEATURE GET {rid:#04x} → {len} bytes"));
     }
 
     pub fn feature_set(&self, t: f64, d: &[u8]) {
         let n = d.len().min(16);
-        self.line(t, &format!("FEATURE SET {:#04x} ({} байт): {:02x?}{}", d[0], d.len(), &d[..n], if d.len() > n { " …" } else { "" }));
+        self.line(t, &format!("FEATURE SET {:#04x} ({} bytes): {:02x?}{}", d[0], d.len(), &d[..n], if d.len() > n { " …" } else { "" }));
     }
 
-    /// Керівний запит. HID SET/GET_REPORT розбираються окремо, дескриптори пропускаються.
+    /// Control request. HID SET/GET_REPORT are parsed separately, descriptors are skipped.
     pub fn control(&self, t: f64, setup: &[u8; 8], out: &[u8], inp: Option<&[u8]>) {
         let (bm, req) = (setup[0], setup[1]);
         let wv = u16::from_le_bytes([setup[2], setup[3]]);
@@ -162,7 +162,7 @@ impl Tracer {
         };
         let mut s = what;
         if !out.is_empty() {
-            s += &format!(" дані {:02x?}", &out[..out.len().min(16)]);
+            s += &format!(" data {:02x?}", &out[..out.len().min(16)]);
         }
         if let Some(d) = inp {
             if !d.is_empty() {
@@ -172,13 +172,13 @@ impl Tracer {
         self.line(t, &s);
     }
 
-    /// Аудіо до пристрою: s16le, 4 канали впереміш.
+    /// Audio to the device: s16le, 4 interleaved channels.
     pub fn audio(&self, t: f64, pkt: &[u8]) {
         let sec = t.floor() as i64;
         let mut a = self.au.lock();
         if a.sec != sec {
             if a.sec >= 0 && a.frames > 0 {
-                let mut s = format!("AUDIO {:5} кадрів  пік/RMS:", a.frames);
+                let mut s = format!("AUDIO {:5} frames  peak/RMS:", a.frames);
                 for c in 0..4 {
                     let rms = (a.sumsq[c] / a.frames as f64).sqrt();
                     s += &format!("  ch{} {}/{}", c + 1, db(a.peak[c] as f64), db(rms));
@@ -201,14 +201,14 @@ impl Tracer {
         }
     }
 
-    /// Дописати незакриту секунду (аудіо й частоту репортів).
+    /// Flush the unfinished second (audio and report rate).
     pub fn finish(&self, t: f64) {
         self.audio(t + 2.0, &[]);
         let n = *self.out_n.lock();
         if n.0 >= 0 && n.1 > 0 {
-            self.line(n.0 as f64 + 0.999, &format!("OUT rate: {}/с (змінених {})", n.1, n.2));
+            self.line(n.0 as f64 + 0.999, &format!("OUT rate: {}/s (changed {})", n.1, n.2));
         }
-        self.line(t, "кінець запису");
+        self.line(t, "end of trace");
         self.flush();
     }
 
@@ -217,14 +217,14 @@ impl Tracer {
     }
 }
 
-// ---------------------------------------------------------------- глобальний (міст)
+// ---------------------------------------------------------------- global (bridge)
 static GLOBAL: OnceLock<(Tracer, Instant)> = OnceLock::new();
 
 pub fn start_global(path: &Path) {
-    match Tracer::create(path, "Unwired: що гра шле віртуальному DualSense (Bluetooth через міст)") {
+    match Tracer::create(path, "Unwired: what the game sends to the virtual DualSense (Bluetooth through the bridge)") {
         Ok(t) => {
             let _ = GLOBAL.set((t, Instant::now()));
-            log::info!("Трасування гри → {}", path.display());
+            log::info!("Game trace → {}", path.display());
             std::thread::spawn(|| loop {
                 std::thread::sleep(std::time::Duration::from_secs(1));
                 if let Some((t, _)) = GLOBAL.get() {
@@ -232,7 +232,7 @@ pub fn start_global(path: &Path) {
                 }
             });
         }
-        Err(e) => log::warn!("не вдалося створити файл трасування: {e}"),
+        Err(e) => log::warn!("failed to create the trace file: {e}"),
     }
 }
 

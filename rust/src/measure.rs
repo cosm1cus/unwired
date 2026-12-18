@@ -1,12 +1,12 @@
-//! Вимірювач хаптики: програє тестові сигнали на аудіопристрій «DualSense» у Windows і пише
-//! акселерометр геймпада (HID). Для кабелю й для моста шлях у Windows однаковий, тож записи
-//! можна порівнювати напряму.
+//! Haptics meter: plays test signals to the "DualSense" audio device in Windows and records
+//! the controller's accelerometer (HID). The Windows path is the same for the cable and the bridge, so recordings
+//! can be compared directly.
 //!
-//!   unwired.exe --measure usb       геймпад по кабелю, міст вимкнено
-//!   unwired.exe --measure bt        через міст (кабель від'єднано)
-//!   unwired.exe --record-game 30    записати хаптику гри по кабелю (loopback) → logs\measure\game.wav
+//!   unwired.exe --measure usb       controller over cable, bridge off
+//!   unwired.exe --measure bt        through the bridge (cable unplugged)
+//!   unwired.exe --record-game 30    record the game's haptics over cable (loopback) → logs\measure\game.wav
 //!
-//! Результат: logs\measure\<мітка>\{imu.csv, play.csv, segments.csv, info.txt}
+//! Result: logs\measure\<label>\{imu.csv, play.csv, segments.csv, info.txt}
 
 use anyhow::{bail, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -23,7 +23,7 @@ fn out_dir() -> PathBuf {
     crate::base_dir().join("logs").join("measure")
 }
 
-/// Тестова послідовність: (кадри [spkL, spkR, hapL, hapR] у -1..1, сегменти).
+/// Test sequence: (frames [spkL, spkR, hapL, hapR] in -1..1, segments).
 struct Seq {
     frames: Vec<[f32; 4]>,
     segs: Vec<(usize, usize, String)>,
@@ -33,7 +33,7 @@ impl Seq {
     fn silence(&mut self, sec: f32) {
         self.frames.extend(std::iter::repeat_n([0.0; 4], (sec * SR) as usize));
     }
-    /// Додати сигнал (лише хаптичні канали) і запам'ятати сегмент.
+    /// Append a signal (haptic channels only) and remember the segment.
     fn add(&mut self, name: String, l: bool, r: bool, sig: impl IntoIterator<Item = f32>) {
         let a = self.frames.len();
         for v in sig {
@@ -47,7 +47,7 @@ fn db(x: f32) -> f32 {
     10f32.powf(x / 20.0)
 }
 
-/// Клік: 2 періоди синуса з вікном Ганна.
+/// Click: 2 sine periods with a Hann window.
 fn click(f: f32, amp: f32) -> Vec<f32> {
     let n = (2.0 / f * SR) as usize;
     (0..n)
@@ -58,7 +58,7 @@ fn click(f: f32, amp: f32) -> Vec<f32> {
         .collect()
 }
 
-/// Тональний сплеск з плавними краями (10 мс).
+/// Tone burst with smooth edges (10 ms).
 fn burst(f: f32, amp: f32, sec: f32) -> Vec<f32> {
     let n = (sec * SR) as usize;
     let fade = (0.010 * SR) as usize;
@@ -70,7 +70,7 @@ fn burst(f: f32, amp: f32, sec: f32) -> Vec<f32> {
         .collect()
 }
 
-/// Згасаючий «тик», як у меню: 8 мс атаки-спаду, несуча f.
+/// Decaying "tick" like in the menu: 8 ms attack/decay, carrier f.
 fn tick(f: f32, amp: f32) -> Vec<f32> {
     let n = (0.040 * SR) as usize;
     (0..n)
@@ -95,11 +95,11 @@ fn noise(amp: f32, sec: f32, seed: &mut u32) -> Vec<f32> {
 fn build_sequence(game: Option<Vec<[f32; 4]>>) -> Seq {
     let mut s = Seq { frames: Vec::new(), segs: Vec::new() };
     s.silence(2.0);
-    // синхро-імпульс
+    // sync pulse
     s.add("sync".into(), true, true, click(150.0, 0.9));
     s.silence(1.5);
 
-    // 1) кліки 150 Гц від 0 до -54 дБ: де губляться тихі деталі
+    // 1) 150 Hz clicks from 0 to -54 dB: where quiet details get lost
     for d in (0..=54).step_by(6) {
         for k in 0..5 {
             s.add(format!("click150 -{d}dB #{k}"), true, true, click(150.0, 0.9 * db(-(d as f32))));
@@ -107,7 +107,7 @@ fn build_sequence(game: Option<Vec<[f32; 4]>>) -> Seq {
         }
         s.silence(0.3);
     }
-    // 2) тики меню на різних несучих
+    // 2) menu ticks on different carriers
     for f in [80.0, 150.0, 250.0, 400.0, 700.0] {
         for k in 0..4 {
             s.add(format!("tick{f} #{k}"), true, true, tick(f, 0.8));
@@ -115,36 +115,36 @@ fn build_sequence(game: Option<Vec<[f32; 4]>>) -> Seq {
         }
     }
     s.silence(0.5);
-    // 3) тональні сплески: частотна характеристика
+    // 3) tone bursts: frequency response
     for f in [30.0, 50.0, 80.0, 120.0, 160.0, 200.0, 250.0, 320.0, 400.0, 500.0, 650.0, 800.0, 1000.0, 1300.0] {
         s.add(format!("tone{f}"), true, true, burst(f, db(-12.0), 0.35));
         s.silence(0.45);
     }
-    // 4) гострі імпульси (1 мс прямокутник)
+    // 4) sharp pulses (1 ms rectangle)
     for k in 0..5 {
         s.add(format!("pulse1ms #{k}"), true, true, std::iter::repeat_n(0.9, 48));
         s.silence(0.4);
     }
-    // 5) лівий / правий
+    // 5) left / right
     for (name, l, r) in [("left", true, false), ("right", false, true)] {
         for k in 0..3 {
             s.add(format!("{name} #{k}"), l, r, burst(160.0, db(-6.0), 0.12));
             s.silence(0.3);
         }
     }
-    // 6) тиха «текстура» (шум): -30 / -40 / -50 дБ
+    // 6) quiet "texture" (noise): -30 / -40 / -50 dB
     let mut seed = 0x1234_5678u32;
     for d in [30, 40, 50] {
         s.add(format!("noise -{d}dB"), true, true, noise(db(-(d as f32)), 1.0, &mut seed));
         s.silence(0.5);
     }
-    // 7) тест втрат: 120 однакових тиків 150 Гц (-6 дБ) кожні 0.2 с — частка зниклих
+    // 7) loss test: 120 identical 150 Hz ticks (-6 dB) every 0.2 s, measure the fraction that vanish
     for k in 0..120 {
         s.add(format!("loss #{k}"), true, true, tick(150.0, 0.5));
         s.silence(0.2 - 0.040);
     }
     s.silence(0.5);
-    // 8) фрагмент з гри
+    // 8) game excerpt
     if let Some(g) = game {
         s.silence(0.5);
         let a = s.frames.len();
@@ -155,16 +155,16 @@ fn build_sequence(game: Option<Vec<[f32; 4]>>) -> Seq {
     s
 }
 
-/// Мікрофон для виміру: за частиною назви (`--mic …`), інакше мікрофон Windows за замовчуванням,
-/// але не DualSense (у нього різна обробка по кабелю й по BT, і по BT він вантажить радіо).
+/// Mic for the measurement: by part of the name (`--mic ...`), otherwise the Windows default mic,
+/// but not the DualSense (it is processed differently over cable and BT, and over BT it loads the radio).
 fn find_input(want: Option<&str>) -> Option<cpal::Device> {
     let host = cpal::default_host();
     let all: Vec<cpal::Device> = host.input_devices().ok()?.collect();
-    println!("  Мікрофони у Windows:");
+    println!("  Microphones in Windows:");
     for d in &all {
         println!("    - {d}");
     }
-    // за замовчуванням — USB-гарнітура (наш вимірювальний мікрофон), але не DualSense
+    // default is the USB headset (our measurement mic), but not the DualSense
     let w = want.unwrap_or("usb headset").to_lowercase();
     if let Some(i) = all
         .iter()
@@ -175,7 +175,7 @@ fn find_input(want: Option<&str>) -> Option<cpal::Device> {
     if want.is_some() {
         return None;
     }
-    println!("  !! «USB Headset» не знайдено — беру мікрофон Windows за замовчуванням");
+    println!("  !! 'USB Headset' not found, using the Windows default mic");
     if let Some(d) = host.default_input_device() {
         if !d.to_string().contains("DualSense") {
             return Some(d);
@@ -184,7 +184,7 @@ fn find_input(want: Option<&str>) -> Option<cpal::Device> {
     all.into_iter().find(|d| !d.to_string().contains("DualSense"))
 }
 
-/// Мікрофон геймпада: усі семпли + коли прийшов кожен колбек (для вирівнювання в часі).
+/// Controller mic: all samples + when each callback arrived (for time alignment).
 struct Mic {
     stream: cpal::Stream,
     data: Arc<Mutex<Vec<f32>>>,
@@ -196,7 +196,7 @@ struct Mic {
 
 impl Mic {
     fn start(t0: Instant, want: Option<&str>) -> Result<Mic> {
-        let dev = find_input(want).context("мікрофон не знайдено")?;
+        let dev = find_input(want).context("mic not found")?;
         let cfg = dev.default_input_config()?;
         let ch = cfg.channels() as usize;
         let rate = cfg.sample_rate();
@@ -211,7 +211,7 @@ impl Mic {
                 t2.lock().push((now, (d.len() / ch) as u64));
                 d.extend_from_slice(x);
             },
-            |e| println!("  !! мікрофон: {e}"),
+            |e| println!("  !! mic: {e}"),
             None,
         )?;
         stream.play()?;
@@ -262,10 +262,10 @@ fn find_output() -> Result<cpal::Device> {
         }
         names.push(n);
     }
-    bail!("аудіопристрій DualSense не знайдено. Є: {}", names.join(" | "))
+    bail!("DualSense audio device not found. Available: {}", names.join(" | "))
 }
 
-/// Читає HID-інпут DualSense (USB-формат 0x01) у фоні.
+/// Reads the DualSense HID input (USB format 0x01) in the background.
 struct Imu {
     stop: Arc<AtomicBool>,
     rows: Arc<Mutex<Vec<(u64, [u8; 64])>>>,
@@ -281,10 +281,10 @@ impl Imu {
             .filter(|d| d.vendor_id() == 0x054C && matches!(d.product_id(), 0x0CE6 | 0x0DF2))
             .collect();
         if found.is_empty() {
-            bail!("HID DualSense не знайдено (підключіть кабель або запустіть міст)");
+            bail!("DualSense HID not found (connect the cable or start the bridge)");
         }
         if found.len() > 1 {
-            println!("  Увага: знайдено {} HID DualSense — беру перший. Краще лишити один.", found.len());
+            println!("  Warning: found {} DualSense HID devices, using the first. Better to leave only one.", found.len());
         }
         let info = found[0];
         let name = format!(
@@ -294,7 +294,7 @@ impl Imu {
             info.vendor_id(),
             info.product_id()
         );
-        let dev = info.open_device(&api).context("відкрити HID DualSense")?;
+        let dev = info.open_device(&api).context("open DualSense HID")?;
         let stop = Arc::new(AtomicBool::new(false));
         let rows = Arc::new(Mutex::new(Vec::with_capacity(200_000)));
         let (s2, r2) = (stop.clone(), rows.clone());
@@ -332,9 +332,9 @@ impl Imu {
 fn read_wav4(p: &Path) -> Result<Vec<[f32; 4]>> {
     let b = std::fs::read(p)?;
     if b.len() < 44 || &b[0..4] != b"RIFF" {
-        bail!("не WAV");
+        bail!("not a WAV");
     }
-    // шукаємо fmt і data
+    // look for fmt and data
     let mut i = 12;
     let (mut ch, mut bits, mut data) = (0u16, 0u16, None);
     while i + 8 <= b.len() {
@@ -348,9 +348,9 @@ fn read_wav4(p: &Path) -> Result<Vec<[f32; 4]>> {
         }
         i += 8 + len + (len & 1);
     }
-    let d = data.context("немає data")?;
+    let d = data.context("no data chunk")?;
     if ch != 4 || bits != 16 {
-        bail!("очікую 4 канали 16 біт, а маю {ch} × {bits}");
+        bail!("expected 4 channels, 16 bit; got {ch} × {bits}");
     }
     Ok(d.chunks_exact(8)
         .map(|f| {
@@ -363,28 +363,28 @@ fn read_wav4(p: &Path) -> Result<Vec<[f32; 4]>> {
 pub fn run(label: &str, mic_want: Option<&str>) -> Result<()> {
     let dir = out_dir().join(label);
     std::fs::create_dir_all(&dir)?;
-    println!("Вимірювання хаптики «{label}»");
-    println!("  Покладіть геймпад на килимок кнопками догори, мікрофон ПК — впритул до лівої ручки,");
-    println!("  в обох прогонах однаково. Не торкайтесь до кінця (~1.5 хв), у кімнаті тихо.");
-    println!("  Гучність «DualSense» у Windows має бути 100%, як і сила хаптики в мості.\n");
+    println!("Haptics measurement '{label}'");
+    println!("  Put the controller on the mat buttons up, with the PC mic right next to the left grip,");
+    println!("  the same in both runs. Don't touch it until the end (~1.5 min), keep the room quiet.");
+    println!("  The 'DualSense' volume in Windows must be 100%, as must the haptics strength in the bridge.\n");
 
     let dev = find_output()?;
     let cfg = dev.default_output_config()?;
     let ch = cfg.channels() as usize;
     let rate = cfg.sample_rate();
-    println!("  Аудіо: {dev} — {ch} канали, {rate} Гц, {:?}", cfg.sample_format());
+    println!("  Audio: {dev} — {ch} channels, {rate} Hz, {:?}", cfg.sample_format());
     if ch != 4 || rate != 48_000 {
-        bail!("очікую 4 канали 48 кГц (як у DualSense), а маю {ch} × {rate}");
+        bail!("expected 4 channels, 48 kHz (like the DualSense); got {ch} × {rate}");
     }
     let game_path = out_dir().join("game.wav");
     let game = if game_path.exists() {
         match read_wav4(&game_path) {
             Ok(g) => {
-                println!("  + фрагмент гри: {} с", g.len() as f32 / SR);
+                println!("  + game excerpt: {} s", g.len() as f32 / SR);
                 Some(g)
             }
             Err(e) => {
-                println!("  !! game.wav: {e} — пропускаю");
+                println!("  !! game.wav: {e}, skipping");
                 None
             }
         }
@@ -393,18 +393,18 @@ pub fn run(label: &str, mic_want: Option<&str>) -> Result<()> {
     };
     let seq = build_sequence(game);
     let total = seq.frames.len();
-    println!("  Тривалість: {:.0} с\n", total as f32 / SR);
+    println!("  Duration: {:.0} s\n", total as f32 / SR);
 
     let t0 = Instant::now();
     let imu = Imu::start(t0)?;
     println!("  HID: {}", imu.name);
     let mic = match Mic::start(t0, mic_want) {
         Ok(m) => {
-            println!("  Пишу з мікрофона: {} — {} к., {} Гц", m.name, m.ch, m.rate);
+            println!("  Recording from mic: {} — {} ch, {} Hz", m.name, m.ch, m.rate);
             Some(m)
         }
         Err(e) => {
-            println!("  !! {e} — пишу лише акселерометр");
+            println!("  !! {e}, recording the accelerometer only");
             None
         }
     };
@@ -430,7 +430,7 @@ pub fn run(label: &str, mic_want: Option<&str>) -> Result<()> {
             }
             p2.store(k as u64, Ordering::Relaxed);
         },
-        |e| println!("  !! аудіо: {e}"),
+        |e| println!("  !! audio: {e}"),
         None,
     )?;
     stream.play()?;
@@ -443,7 +443,7 @@ pub fn run(label: &str, mic_want: Option<&str>) -> Result<()> {
         let sec = p / 48_000;
         if sec / 5 != last {
             last = sec / 5;
-            print!("\r  {:>3} / {:.0} с ", sec, total as f32 / SR);
+            print!("\r  {:>3} / {:.0} s ", sec, total as f32 / SR);
             let _ = std::io::stdout().flush();
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -455,14 +455,14 @@ pub fn run(label: &str, mic_want: Option<&str>) -> Result<()> {
         Some(m) => {
             let name = m.name.clone();
             let n = m.finish(&dir)?;
-            println!("  Мікрофон: {:.1} с", n as f32 / SR);
+            println!("  Mic: {:.1} s", n as f32 / SR);
             format!("{name}, {n} frames")
         }
         None => "none".into(),
     };
-    println!("\r  Готово: {} звітів інпуту за {:.1} с", rows.len(), t0.elapsed().as_secs_f32());
+    println!("\r  Done: {} input reports in {:.1} s", rows.len(), t0.elapsed().as_secs_f32());
 
-    // запис
+    // write out
     let mut f = std::io::BufWriter::new(std::fs::File::create(dir.join("imu.csv"))?);
     writeln!(f, "host_us,sensor_ts,seq,gx,gy,gz,ax,ay,az")?;
     for (t, r) in &rows {
@@ -501,7 +501,7 @@ pub fn run(label: &str, mic_want: Option<&str>) -> Result<()> {
             rows.len()
         ),
     )?;
-    println!("  Записано в {}", dir.display());
+    println!("  Saved to {}", dir.display());
     Ok(())
 }
 
@@ -513,15 +513,15 @@ fn imu_name_hint(rows: &[(u64, [u8; 64])]) -> String {
     format!("{:.0} reports/s", rows.len() as f64 / dur)
 }
 
-/// Записати те, що гра шле на DualSense (WASAPI loopback), у logs\measure\game.wav.
+/// Record what the game sends to the DualSense (WASAPI loopback) into logs\measure\game.wav.
 pub fn record_game(sec: u64) -> Result<()> {
     let dev = find_output()?;
     let cfg = dev.default_output_config()?;
     let ch = cfg.channels() as usize;
     if ch != 4 || cfg.sample_rate() != 48_000 {
-        bail!("очікую 4 канали 48 кГц, а маю {ch} × {}", cfg.sample_rate());
+        bail!("expected 4 channels, 48 kHz; got {ch} × {}", cfg.sample_rate());
     }
-    println!("Запис хаптики гри з «{dev}» ({sec} с). Грайте / клацайте меню — запис почнеться з першого сигналу.");
+    println!("Recording the game's haptics from '{dev}' ({sec} s). Play / click through menus; recording starts at the first signal.");
     let buf: Arc<Mutex<Vec<[f32; 4]>>> = Arc::new(Mutex::new(Vec::new()));
     let started = Arc::new(AtomicBool::new(false));
     let (b2, s2) = (buf.clone(), started.clone());
@@ -539,14 +539,14 @@ pub fn record_game(sec: u64) -> Result<()> {
                 b.push([fr[0], fr[1], fr[2], fr[3]]);
             }
         },
-        |e| println!("  !! аудіо: {e}"),
+        |e| println!("  !! audio: {e}"),
         None,
     )?;
     stream.play()?;
     while buf.lock().len() < sec as usize * 48_000 {
         std::thread::sleep(Duration::from_millis(200));
         let n = buf.lock().len();
-        print!("\r  {:.1} / {sec} с ", n as f32 / SR);
+        print!("\r  {:.1} / {sec} s ", n as f32 / SR);
         let _ = std::io::stdout().flush();
     }
     drop(stream);
@@ -556,19 +556,19 @@ pub fn record_game(sec: u64) -> Result<()> {
     let p = dir.join("game.wav");
     let flat: Vec<f32> = b.iter().flatten().copied().collect();
     write_wav(&p, 4, 48_000, &flat)?;
-    println!("\n  Записано {} ({:.1} с)", p.display(), b.len() as f32 / SR);
+    println!("\n  Saved {} ({:.1} s)", p.display(), b.len() as f32 / SR);
     Ok(())
 }
 
-/// Кілька вимірів підряд з різним буфером геймпада. Міст має працювати й бути підключеним:
-/// профіль він підхоплює з data\live_profile.txt без перезапуску.
+/// Several measurements in a row with different controller buffers. The bridge must be running and connected:
+/// it picks up the profile from data\live_profile.txt without a restart.
 pub fn sweep() -> Result<()> {
     let profiles: [(&str, u8, &str); 5] =
         [("l48", 48, "lock"), ("l56", 56, "lock"), ("l64", 64, "lock"), ("t48", 48, "timer"), ("l56b", 56, "lock")];
     let f = crate::base_dir().join("data").join("live_profile.txt");
-    println!("Серія вимірів: {} профілів по ~1.7 хв. Міст має бути запущений, геймпад підключений.\n", profiles.len());
+    println!("Measurement series: {} profiles of ~1.7 min each. The bridge must be running and the controller connected.\n", profiles.len());
     for (i, (name, buf, send)) in profiles.iter().enumerate() {
-        println!("=== {}/{}: буфер геймпада {buf}, відправка {send} ===", i + 1, profiles.len());
+        println!("=== {}/{}: controller buffer {buf}, send {send} ===", i + 1, profiles.len());
         std::fs::write(&f, format!("buffer={buf} jitter=2 send={send}\n"))?;
         std::thread::sleep(Duration::from_secs(4));
         run(&format!("sw-{name}"), None)?;
@@ -577,17 +577,17 @@ pub fn sweep() -> Result<()> {
     std::fs::write(&f, "buffer=48 jitter=2 send=timer\n")?;
     std::thread::sleep(Duration::from_secs(2));
     let _ = std::fs::remove_file(&f);
-    println!("Усе. Повернуто буфер 48 і відправку за таймером.");
+    println!("Done. Restored buffer 48 and timer-based send.");
     Ok(())
 }
 
-// ============================================================================ автотест
+// ============================================================================ auto test
 //
-//   unwired.exe --suite      (міст запущений, геймпад підключений, мікрофон ПК поруч)
+//   unwired.exe --suite      (bridge running, controller connected, PC mic nearby)
 //
-// По черзі вмикає режими моста (через data\live_profile.txt), у кожному: вмикає мікрофон
-// геймпада, програє 100 тиків хаптики й дзвіночок на динамік, пише мікрофоном ПК і бере
-// лічильники моста з data\live_stats.json. Підсумок — logs\suite\<час>\report.txt.
+// Switches the bridge modes one by one (via data\live_profile.txt); in each one it enables the
+// controller mic, plays 100 haptic ticks and a chime to the speaker, records with the PC mic and reads
+// the bridge counters from data\live_stats.json. The summary goes to logs\suite\<time>\report.txt.
 
 fn stamp() -> String {
     #[cfg(windows)]
@@ -602,9 +602,9 @@ fn stamp() -> String {
     }
 }
 
-/// Лічильники першого підключеного слота з data\live_stats.json.
+/// Counters of the first connected slot from data\live_stats.json.
 fn bridge_stats() -> Result<(f64, serde_json::Value)> {
-    // файл перезаписується щосекунди — кілька спроб
+    // the file is rewritten every second, so retry a few times
     let mut last = None;
     for _ in 0..5 {
         match bridge_stats_once() {
@@ -620,10 +620,10 @@ fn bridge_stats_once() -> Result<(f64, serde_json::Value)> {
     let p = crate::base_dir().join("data").join("live_stats.json");
     let age = std::fs::metadata(&p)?.modified()?.elapsed().unwrap_or_default();
     if age > Duration::from_secs(5) {
-        bail!("міст не оновлює статистику (запущений? геймпад підключено?)");
+        bail!("the bridge is not updating statistics (running? controller connected?)");
     }
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p)?)?;
-    let slot = v["slots"].get(0).cloned().context("жоден геймпад не підключено до моста")?;
+    let slot = v["slots"].get(0).cloned().context("no controller is connected to the bridge")?;
     Ok((v["t"].as_f64().unwrap_or(0.0), slot))
 }
 
@@ -631,7 +631,7 @@ fn stat(v: &serde_json::Value, k: &str) -> f64 {
     v["stats"][k].as_f64().unwrap_or(0.0)
 }
 
-/// Послідовність одного прогону: синхро, 100 тиків, дзвіночок на динамік.
+/// Sequence of one run: sync, 100 ticks, chime to the speaker.
 fn suite_sequence() -> (Vec<[f32; 4]>, Vec<usize>, (usize, usize)) {
     let mut s = Seq { frames: Vec::new(), segs: Vec::new() };
     s.silence(1.5);
@@ -643,7 +643,7 @@ fn suite_sequence() -> (Vec<[f32; 4]>, Vec<usize>, (usize, usize)) {
         s.add(format!("tick #{k}"), true, true, tick(150.0, 0.5));
         s.silence(0.2 - 0.040);
     }
-    s.silence(2.5); // > 2 с тиші: у режимі Auto міст має перейти на «лише хаптику»
+    s.silence(2.5); // > 2 s of silence: in Auto mode the bridge must switch to "haptics only"
     let a = s.frames.len();
     for f in [660.0f32, 880.0] {
         let n = (0.28 * SR) as usize;
@@ -658,7 +658,7 @@ fn suite_sequence() -> (Vec<[f32; 4]>, Vec<usize>, (usize, usize)) {
     (s.frames, ticks, (a, b))
 }
 
-/// Програти кадри на DualSense; повертає (host_us колбека, кадр) для кожного колбека.
+/// Play frames to the DualSense; returns (callback host_us, frame) for each callback.
 fn play_frames(dev: &cpal::Device, cfg: &cpal::SupportedStreamConfig, frames: Vec<[f32; 4]>, t0: Instant) -> Result<Vec<(f64, f64)>> {
     let total = frames.len();
     let frames = Arc::new(frames);
@@ -678,7 +678,7 @@ fn play_frames(dev: &cpal::Device, cfg: &cpal::SupportedStreamConfig, frames: Ve
             }
             p2.store(k as u64, Ordering::Relaxed);
         },
-        |e| println!("  !! аудіо: {e}"),
+        |e| println!("  !! audio: {e}"),
         None,
     )?;
     stream.play()?;
@@ -691,7 +691,7 @@ fn play_frames(dev: &cpal::Device, cfg: &cpal::SupportedStreamConfig, frames: Ve
     Ok(v)
 }
 
-/// Лінійна регресія y = a*x + b.
+/// Linear regression y = a*x + b.
 fn fit(pts: &[(f64, f64)]) -> (f64, f64) {
     let n = pts.len() as f64;
     let (sx, sy) = pts.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0, a.1 + p.1));
@@ -709,7 +709,7 @@ struct Hp {
     b: [f64; 3],
     a: [f64; 2],
 }
-/// Фільтр високих частот Баттерворта 2-го порядку.
+/// 2nd-order Butterworth high-pass filter.
 fn highpass(fc: f64, fs: f64) -> Hp {
     let w = (std::f64::consts::PI * fc / fs).tan();
     let k = 1.0 / (1.0 + std::f64::consts::SQRT_2 * w + w * w);
@@ -752,9 +752,9 @@ struct PhaseResult {
 }
 
 pub fn suite() -> Result<()> {
-    println!("Автотест Unwired (~1.5 хв). Не торкайтесь геймпада, мікрофон ПК — біля геймпада.\n");
+    println!("Unwired auto test (~1.5 min). Don't touch the controller; the PC mic must be next to it.\n");
     let (_, s0) = bridge_stats()?;
-    println!("  Геймпад P{} {}", s0["slot"], s0["addr"].as_str().unwrap_or(""));
+    println!("  Controller P{} {}", s0["slot"], s0["addr"].as_str().unwrap_or(""));
     let settings = crate::ui::Settings::load();
     let dir = crate::base_dir().join("logs").join("suite").join(stamp());
     std::fs::create_dir_all(&dir)?;
@@ -762,16 +762,16 @@ pub fn suite() -> Result<()> {
     let dev = find_output()?;
     let cfg = dev.default_output_config()?;
     if cfg.channels() != 4 || cfg.sample_rate() != 48_000 {
-        bail!("очікую DualSense 4 канали 48 кГц, а маю {} × {}", cfg.channels(), cfg.sample_rate());
+        bail!("expected DualSense 4 channels, 48 kHz; got {} × {}", cfg.channels(), cfg.sample_rate());
     }
     let t0 = Instant::now();
-    let pc_mic = Mic::start(t0, None).context("мікрофон ПК")?;
-    println!("  Мікрофон ПК: {}", pc_mic.name);
-    // мікрофон геймпада: просто відкриваємо (вмикає мікрофонний трафік), рахуємо рівень
+    let pc_mic = Mic::start(t0, None).context("PC mic")?;
+    println!("  PC mic: {}", pc_mic.name);
+    // controller mic: just open it (enables mic traffic) and compute the level
     let ds_lvl = Arc::new(Mutex::new((0f64, 0u64)));
     let ds_mic = {
         let host = cpal::default_host();
-        let d = host.input_devices()?.find(|d| d.to_string().contains("DualSense")).context("мікрофон DualSense не знайдено")?;
+        let d = host.input_devices()?.find(|d| d.to_string().contains("DualSense")).context("DualSense mic not found")?;
         let c = d.default_input_config()?;
         let l = ds_lvl.clone();
         let st = d.build_input_stream::<f32, _, _>(
@@ -783,11 +783,11 @@ pub fn suite() -> Result<()> {
                 }
                 g.1 += x.len() as u64;
             },
-            |e| println!("  !! мікрофон геймпада: {e}"),
+            |e| println!("  !! controller mic: {e}"),
             None,
         )?;
         st.play()?;
-        println!("  Мікрофон геймпада: {d} — увімкнено");
+        println!("  Controller mic: {d} — enabled");
         st
     };
 
@@ -798,7 +798,7 @@ pub fn suite() -> Result<()> {
     let mut res: Vec<(PhaseResult, Vec<(f64, f64)>)> = Vec::new();
     let mut raw: Vec<(String, serde_json::Value, serde_json::Value, Vec<(f64, f64)>)> = Vec::new();
     for (name, spk) in phases {
-        println!("\n=== Режим «{name}» ===");
+        println!("\n=== Mode '{name}' ===");
         std::fs::write(&prof, format!("buffer={buf} jitter=2 send=lock spk={spk}\n"))?;
         std::thread::sleep(Duration::from_secs(4));
         *ds_lvl.lock() = (0.0, 0);
@@ -829,7 +829,7 @@ pub fn suite() -> Result<()> {
             gated: false,
         };
         println!(
-            "  кнопки {:.0}/с, мікрофон {:.0}/с (втрачено {}), повних пакетів {:.0}/с, лише хаптика {:.0}/с",
+            "  buttons {:.0}/s, mic {:.0}/s (lost {}), full packets {:.0}/s, haptics only {:.0}/s",
             r.buttons, r.mic_pkts, r.mic_lost, r.full_pkts, r.hap_pkts
         );
         raw.push((name.into(), a, b, play.clone()));
@@ -837,13 +837,13 @@ pub fn suite() -> Result<()> {
         res.push((r, play));
     }
     drop(ds_mic);
-    // повертаємо налаштування користувача
+    // restore the user's settings
     let spk = if !settings.speaker { "off" } else if settings.speaker_auto { "auto" } else { "always" };
     std::fs::write(&prof, format!("buffer={buf} jitter=2 send=lock spk={spk}\n"))?;
     std::thread::sleep(Duration::from_secs(2));
     let _ = std::fs::remove_file(&prof);
 
-    // ---- аналіз запису мікрофона ПК
+    // ---- analysis of the PC mic recording
     std::thread::sleep(Duration::from_millis(300));
     let ch = pc_mic.ch;
     let mic_rate = pc_mic.rate as f64;
@@ -857,7 +857,7 @@ pub fn suite() -> Result<()> {
     let (ma, mb) = fit(&mic_times); // host_us = ma*frame + mb
     let mic_f = |host_us: f64| (host_us - mb) / ma;
     let y = filt(&highpass(40.0, mic_rate), &mic_x);
-    let w = (mic_rate / 1000.0) as usize; // 1 мс
+    let w = (mic_rate / 1000.0) as usize; // 1 ms
     let mut env = vec![0f32; y.len()];
     {
         let mut acc = 0f64;
@@ -871,17 +871,17 @@ pub fn suite() -> Result<()> {
     }
     let ms = |m: f64| (m * mic_rate / 1000.0) as isize;
     for (r, play) in res.iter_mut() {
-        let (pa, pb) = fit(play); // кадр відтворення -> host_us: інвертуємо (play: host, frame)
+        let (pa, pb) = fit(play); // playback frame -> host_us: invert (play: host, frame)
         let play_host = |frame: f64| (frame - pb) / pa;
         let tick_pos: Vec<isize> = ticks.iter().map(|&f| mic_f(play_host(f as f64)) as isize).collect();
-        // шум: 20-й перцентиль огинаючої в межах прогону
+        // noise: 20th percentile of the envelope within the run
         let lo = (tick_pos[0] - ms(500.0)).max(0) as usize;
         let hi = ((*tick_pos.last().unwrap() + ms(500.0)) as usize).min(env.len());
         let mut e2: Vec<f32> = env[lo..hi].to_vec();
         e2.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        // мікрофон із гейтом дає чисту тишу — підлога не нижче −90 дБ
+        // a gated mic gives clean silence, so the floor is no lower than -90 dB
         let noise = (e2[e2.len() / 5] as f64).powi(2).max(1e-9);
-        // спільна затримка: максимум суми пікових огинаючих
+        // common delay: maximum of the summed peak envelopes
         let peak_in = |s: isize, len: isize| -> f32 {
             let a = s.max(0) as usize;
             let b = ((s + len).max(0) as usize).min(env.len());
@@ -897,7 +897,7 @@ pub fn suite() -> Result<()> {
         let lag = best.1;
         r.lat_ms = lag as f64 * 1000.0 / mic_rate;
         let mut onsets = Vec::new();
-        // якість запису: медіанний пік тика над підлогою
+        // recording quality: median tick peak above the floor
         let mut pk_snr: Vec<f64> = tick_pos
             .iter()
             .map(|&p| 20.0 * ((peak_in(p + lag, ms(40.0)) as f64).max(1e-9) / noise.sqrt()).log10())
@@ -923,7 +923,7 @@ pub fn suite() -> Result<()> {
             let m = onsets.iter().sum::<f64>() / onsets.len() as f64;
             r.lat_spread = (onsets.iter().map(|v| (v - m).powi(2)).sum::<f64>() / onsets.len() as f64).sqrt();
         }
-        // дзвіночок: енергія 660 Гц (Ґерцель) у вікні дзвіночка, перші 60 мс окремо
+        // chime: 660 Hz energy (Goertzel) in the chime window, first 60 ms separately
         let goertzel = |a: usize, b: usize, f: f64| -> f64 {
             let k = 2.0 * (2.0 * std::f64::consts::PI * f / mic_rate).cos();
             let (mut s1, mut s2) = (0.0, 0.0);
@@ -943,11 +943,11 @@ pub fn suite() -> Result<()> {
         r.chime_head = 10.0 * (head / sig.max(1e-18)).log10();
     }
 
-    // ---- звіт
+    // ---- report
     let mut t = String::new();
-    t += &format!("Unwired — автотест {}\n", stamp());
-    t += &format!("Геймпад: P{} {}\n", s0["slot"], s0["addr"].as_str().unwrap_or(""));
-    t += &format!("Буфер геймпада: {buf}; мікрофон ПК: {name_pc}\n\n");
+    t += &format!("Unwired — auto test {}\n", stamp());
+    t += &format!("Controller: P{} {}\n", s0["slot"], s0["addr"].as_str().unwrap_or(""));
+    t += &format!("Controller buffer: {buf}; PC mic: {name_pc}\n\n");
     t += &format!("{:<34}", "");
     for (r, _) in &res {
         t += &format!("{:>14}", r.name);
@@ -960,82 +960,82 @@ pub fn suite() -> Result<()> {
         }
         t += "\n";
     };
-    row("Кнопки, звітів/с", &|r| format!("{:.0}", r.buttons));
-    row("Мікрофон геймпада, пакетів/с", &|r| format!("{:.0}", r.mic_pkts));
-    row("Мікрофон: втрачено пакетів", &|r| format!("{:.0}", r.mic_lost));
-    row("Мікрофон: рівень, дБFS", &|r| format!("{:.0}", r.ds_mic_level));
-    row("Повних пакетів (зі звуком)/с", &|r| format!("{:.1}", r.full_pkts));
-    row("Пакетів лише з хаптикою/с", &|r| format!("{:.1}", r.hap_pkts));
+    row("Buttons, reports/s", &|r| format!("{:.0}", r.buttons));
+    row("Controller mic, packets/s", &|r| format!("{:.0}", r.mic_pkts));
+    row("Mic: packets lost", &|r| format!("{:.0}", r.mic_lost));
+    row("Mic: level, dBFS", &|r| format!("{:.0}", r.ds_mic_level));
+    row("Full packets (with audio)/s", &|r| format!("{:.1}", r.full_pkts));
+    row("Haptics-only packets/s", &|r| format!("{:.1}", r.hap_pkts));
     let ok = |r: &PhaseResult| r.tick_quality >= 15.0;
-    row("Тики: чутність у мікрофоні ПК, дБ", &|r| format!("{:.0}{}", r.tick_quality, if r.gated { " (гейт)" } else { "" }));
-    row("Тики: зникло зі 100", &|r| if ok(r) { format!("{}", r.lost_ticks) } else { "ненадійно".into() });
-    row("Затримка (ПК→мікрофон ПК), мс", &|r| if ok(r) { format!("{:.0}", r.lat_ms) } else { "ненадійно".into() });
-    row("  розкид моменту, мс", &|r| if ok(r) { format!("{:.1}", r.lat_spread) } else { "-".into() });
-    row("Міст: затримка звуку, мс", &|r| r.bridge_lat.map(|v| format!("{v:.1}")).unwrap_or("-".into()));
-    row("Міст: викинуто кадрів", &|r| format!("{:.0}", r.bridge_drops));
-    row("Міст: запізнень синхро", &|r| format!("{:.0}", r.lock_late));
-    row("Дзвіночок: сигнал/фон, дБ", &|r| format!("{:.1}", r.chime_snr));
-    row("Дзвіночок: перші 60 мс, дБ", &|r| format!("{:.1}", r.chime_head));
+    row("Ticks: audibility in PC mic, dB", &|r| format!("{:.0}{}", r.tick_quality, if r.gated { " (gated)" } else { "" }));
+    row("Ticks: lost of 100", &|r| if ok(r) { format!("{}", r.lost_ticks) } else { "unreliable".into() });
+    row("Latency (PC -> PC mic), ms", &|r| if ok(r) { format!("{:.0}", r.lat_ms) } else { "unreliable".into() });
+    row("  timing spread, ms", &|r| if ok(r) { format!("{:.1}", r.lat_spread) } else { "-".into() });
+    row("Bridge: audio latency, ms", &|r| r.bridge_lat.map(|v| format!("{v:.1}")).unwrap_or("-".into()));
+    row("Bridge: frames dropped", &|r| format!("{:.0}", r.bridge_drops));
+    row("Bridge: sync lateness", &|r| format!("{:.0}", r.lock_late));
+    row("Chime: signal/background, dB", &|r| format!("{:.1}", r.chime_snr));
+    row("Chime: first 60 ms, dB", &|r| format!("{:.1}", r.chime_head));
     if res.iter().any(|(r, _)| r.tick_quality < 15.0) {
-        t += "\n!! Мікрофон ПК чує хаптику заслабо (потрібно ≥ 15 дБ) — рядки про тики й затримку ненадійні.\n   Перевірте рівень мікрофона в Windows (100) і що він лежить ~1 см від ручки геймпада.\n";
+        t += "\n!! The PC mic hears the haptics too weakly (need >= 15 dB); the tick and latency rows are unreliable.\n   Check the mic level in Windows (100) and that it sits ~1 cm from the controller grip.\n";
     }
-    t += "\nПримітки: «Затримка» — від Windows до мікрофона ПК (для кабелю з цим мікрофоном раніше було ~128 мс).\n";
-    t += "«Дзвіночок: перші 60 мс» ≈ 0 дБ — початок не обрізано; сильно від'ємне — початок зрізаний.\n";
+    t += "\nNotes: 'Latency' is from Windows to the PC mic (for the cable with this mic it was ~128 ms before).\n";
+    t += "'Chime: first 60 ms' ~ 0 dB means the start is intact; strongly negative means the start is clipped.\n";
     std::fs::write(dir.join("report.txt"), &t)?;
     let rawj: Vec<serde_json::Value> = raw
         .iter()
         .map(|(n, a, b, _)| serde_json::json!({"phase": n, "before": a, "after": b}))
         .collect();
     std::fs::write(dir.join("bridge_stats.json"), serde_json::to_string_pretty(&rawj)?)?;
-    println!("\n{t}\nЗвіт: {}", dir.join("report.txt").display());
+    println!("\n{t}\nReport: {}", dir.join("report.txt").display());
     Ok(())
 }
 
-// ---------------------------------------------------------------------------- A/B профілів хаптики
-/// Профілі для порівняння: (назва, рядок live_profile.txt).
+// ---------------------------------------------------------------------------- haptics profile A/B
+/// Profiles to compare: (name, live_profile.txt line).
 const AB_PROFILES: [(&str, &str); 10] = [
-    ("64 x2 (зараз)", "buffer=64 jitter=2 send=lock single=0 spk=auto"),
+    ("64 x2 (current)", "buffer=64 jitter=2 send=lock single=0 spk=auto"),
     ("56 x2", "buffer=56 jitter=2 send=lock single=0 spk=auto"),
     ("48 x2", "buffer=48 jitter=2 send=lock single=0 spk=auto"),
-    ("40 x2 (як PS5)", "buffer=40 jitter=2 send=lock single=0 spk=auto"),
+    ("40 x2 (like PS5)", "buffer=40 jitter=2 send=lock single=0 spk=auto"),
     ("48 x2 jitter1", "buffer=48 jitter=1 send=lock single=0 spk=auto"),
     ("48 x1", "buffer=48 jitter=2 send=lock single=1 spk=auto"),
     ("40 x1", "buffer=40 jitter=2 send=lock single=1 spk=auto"),
-    ("64 x2 +динамік", "buffer=64 jitter=2 send=lock single=0 spk=always"),
-    ("48 x2 +динамік", "buffer=48 jitter=2 send=lock single=0 spk=always"),
-    ("40 x2 +динамік", "buffer=40 jitter=2 send=lock single=0 spk=always"),
+    ("64 x2 +speaker", "buffer=64 jitter=2 send=lock single=0 spk=always"),
+    ("48 x2 +speaker", "buffer=48 jitter=2 send=lock single=0 spk=always"),
+    ("40 x2 +speaker", "buffer=40 jitter=2 send=lock single=0 spk=always"),
 ];
 
-/// Друга серія (--haptics-ab single): 1 кадр на пакет під навантаженням динаміком.
+/// Second series (--haptics-ab single): 1 frame per packet under speaker load.
 const AB_ADAPTIVE: [(&str, &str); 4] = [
-    ("Auto (адаптивно)", "buffer=64 jitter=2 send=lock single=0 spk=auto adaptive=1"),
-    ("Auto +динамік", "buffer=64 jitter=2 send=lock single=0 spk=always adaptive=1"),
+    ("Auto (adaptive)", "buffer=64 jitter=2 send=lock single=0 spk=auto adaptive=1"),
+    ("Auto +speaker", "buffer=64 jitter=2 send=lock single=0 spk=always adaptive=1"),
     ("Reliable 64 x2", "buffer=64 jitter=2 send=lock single=0 spk=auto"),
-    ("Reliable +динамік", "buffer=64 jitter=2 send=lock single=0 spk=always"),
+    ("Reliable +speaker", "buffer=64 jitter=2 send=lock single=0 spk=always"),
 ];
 
-/// Навантаження (--haptics-ab stress): «mic=1» — тест відкриває мікрофон геймпада (вхідний
-/// радіотрафік, як у голосовому чаті); у профіль моста цей ключ не йде.
+/// Load (--haptics-ab stress): "mic=1" makes the test open the controller mic (incoming
+/// radio traffic, like in voice chat); this key is not passed to the bridge profile.
 const AB_STRESS: [(&str, &str); 9] = [
     ("Auto", "buffer=64 jitter=2 send=lock single=0 spk=auto adaptive=1"),
-    ("Auto +дин", "buffer=64 jitter=2 send=lock single=0 spk=always adaptive=1"),
-    ("Auto +мік", "buffer=64 jitter=2 send=lock single=0 spk=auto adaptive=1 mic=1"),
-    ("Auto +дин+мік", "buffer=64 jitter=2 send=lock single=0 spk=always adaptive=1 mic=1"),
-    ("40 x1 фікс.", "buffer=40 jitter=2 send=lock single=1 spk=auto"),
-    ("48 x1 фікс.", "buffer=48 jitter=2 send=lock single=1 spk=auto"),
+    ("Auto +spk", "buffer=64 jitter=2 send=lock single=0 spk=always adaptive=1"),
+    ("Auto +mic", "buffer=64 jitter=2 send=lock single=0 spk=auto adaptive=1 mic=1"),
+    ("Auto +spk+mic", "buffer=64 jitter=2 send=lock single=0 spk=always adaptive=1 mic=1"),
+    ("40 x1 fixed", "buffer=40 jitter=2 send=lock single=1 spk=auto"),
+    ("48 x1 fixed", "buffer=48 jitter=2 send=lock single=1 spk=auto"),
     ("64 x2", "buffer=64 jitter=2 send=lock single=0 spk=auto"),
-    ("64 x2 +дин+мік", "buffer=64 jitter=2 send=lock single=0 spk=always mic=1"),
-    ("Auto (ще раз)", "buffer=64 jitter=2 send=lock single=0 spk=auto adaptive=1"),
+    ("64 x2 +spk+mic", "buffer=64 jitter=2 send=lock single=0 spk=always mic=1"),
+    ("Auto (again)", "buffer=64 jitter=2 send=lock single=0 spk=auto adaptive=1"),
 ];
 
-/// Важке навантаження почергово (--haptics-ab heavy): чи Auto під навантаженням не гірший за Reliable.
+/// Heavy load, alternating (--haptics-ab heavy): is Auto under load no worse than Reliable.
 const AB_HEAVY: [(&str, &str); 6] = [
-    ("Auto +дин+мік #1", "buffer=64 jitter=2 send=lock single=0 spk=always adaptive=1 mic=1"),
-    ("Rel. +дин+мік #1", "buffer=64 jitter=2 send=lock single=0 spk=always mic=1"),
-    ("Auto +дин+мік #2", "buffer=64 jitter=2 send=lock single=0 spk=always adaptive=1 mic=1"),
-    ("Rel. +дин+мік #2", "buffer=64 jitter=2 send=lock single=0 spk=always mic=1"),
-    ("Auto +дин+мік #3", "buffer=64 jitter=2 send=lock single=0 spk=always adaptive=1 mic=1"),
-    ("Rel. +дин+мік #3", "buffer=64 jitter=2 send=lock single=0 spk=always mic=1"),
+    ("Auto +spk+mic #1", "buffer=64 jitter=2 send=lock single=0 spk=always adaptive=1 mic=1"),
+    ("Rel. +spk+mic #1", "buffer=64 jitter=2 send=lock single=0 spk=always mic=1"),
+    ("Auto +spk+mic #2", "buffer=64 jitter=2 send=lock single=0 spk=always adaptive=1 mic=1"),
+    ("Rel. +spk+mic #2", "buffer=64 jitter=2 send=lock single=0 spk=always mic=1"),
+    ("Auto +spk+mic #3", "buffer=64 jitter=2 send=lock single=0 spk=always adaptive=1 mic=1"),
+    ("Rel. +spk+mic #3", "buffer=64 jitter=2 send=lock single=0 spk=always mic=1"),
 ];
 
 const AB_SINGLE: [(&str, &str); 9] = [
@@ -1043,17 +1043,17 @@ const AB_SINGLE: [(&str, &str); 9] = [
     ("48 x1", "buffer=48 jitter=2 send=lock single=1 spk=auto"),
     ("56 x1", "buffer=56 jitter=2 send=lock single=1 spk=auto"),
     ("64 x1", "buffer=64 jitter=2 send=lock single=1 spk=auto"),
-    ("40 x1 +динамік", "buffer=40 jitter=2 send=lock single=1 spk=always"),
-    ("48 x1 +динамік", "buffer=48 jitter=2 send=lock single=1 spk=always"),
-    ("56 x1 +динамік", "buffer=56 jitter=2 send=lock single=1 spk=always"),
-    ("64 x1 +динамік", "buffer=64 jitter=2 send=lock single=1 spk=always"),
-    ("64 x2 +динамік", "buffer=64 jitter=2 send=lock single=0 spk=always"),
+    ("40 x1 +speaker", "buffer=40 jitter=2 send=lock single=1 spk=always"),
+    ("48 x1 +speaker", "buffer=48 jitter=2 send=lock single=1 spk=always"),
+    ("56 x1 +speaker", "buffer=56 jitter=2 send=lock single=1 spk=always"),
+    ("64 x1 +speaker", "buffer=64 jitter=2 send=lock single=1 spk=always"),
+    ("64 x2 +speaker", "buffer=64 jitter=2 send=lock single=0 spk=always"),
 ];
 
-/// Порівняння профілів хаптики за акселерометром геймпада: для кожного — 100 тиків, затримка
-/// від Windows до вібрації (медіана, розкид, p95) і скільки тиків геймпад не відтворив.
-/// Запуск: unwired.exe --haptics-ab   (міст працює, геймпад лежить нерухомо).
-/// `set` = "single" — друга серія (1 кадр на пакет під навантаженням).
+/// Comparison of haptics profiles by the controller accelerometer: for each, 100 ticks, the latency
+/// from Windows to vibration (median, spread, p95) and how many ticks the controller did not reproduce.
+/// Run: unwired.exe --haptics-ab   (bridge running, controller lying still).
+/// `set` = "single": the second series (1 frame per packet under load).
 pub fn haptics_ab(set: &str) -> Result<()> {
     let profiles: &[(&str, &str)] = match set {
         "single" => &AB_SINGLE,
@@ -1062,16 +1062,16 @@ pub fn haptics_ab(set: &str) -> Result<()> {
         "heavy" => &AB_HEAVY,
         _ => &AB_PROFILES,
     };
-    println!("A/B профілів хаптики (~{} хв). Геймпад лежить нерухомо, не торкайтесь.\n", profiles.len() * 30 / 60 + 1);
+    println!("Haptics profile A/B (~{} min). The controller lies still; don't touch it.\n", profiles.len() * 30 / 60 + 1);
     let (_, s0) = bridge_stats()?;
-    println!("  Геймпад P{} {}", s0["slot"], s0["addr"].as_str().unwrap_or(""));
+    println!("  Controller P{} {}", s0["slot"], s0["addr"].as_str().unwrap_or(""));
     let settings = crate::ui::Settings::load();
     let dev = find_output()?;
     let cfg = dev.default_output_config()?;
     if cfg.channels() != 4 || cfg.sample_rate() != 48_000 {
-        bail!("очікую DualSense 4 канали 48 кГц, а маю {} × {}", cfg.channels(), cfg.sample_rate());
+        bail!("expected DualSense 4 channels, 48 kHz; got {} × {}", cfg.channels(), cfg.sample_rate());
     }
-    // 60 тиків по 400 мс (150 Гц, −6 дБ): актуатор дзвенить ~150 мс, тож між тиками — тиша
+    // 60 ticks 400 ms apart (150 Hz, -6 dB): the actuator rings for ~150 ms, so there is silence between ticks
     let mut s = Seq { frames: Vec::new(), segs: Vec::new() };
     s.silence(1.0);
     let mut ticks = Vec::new();
@@ -1091,12 +1091,12 @@ pub fn haptics_ab(set: &str) -> Result<()> {
         print!("  {name:<18}");
         let _ = std::io::stdout().flush();
         std::fs::write(&prof, format!("{}\n", p.replace(" mic=1", "")))?;
-        // мікрофон геймпада: просто відкрити потік — міст увімкне мікрофонний трафік
+        // controller mic: just open the stream; the bridge will enable mic traffic
         let mic = if p.contains("mic=1") {
             let host = cpal::default_host();
-            let dm = host.input_devices()?.find(|d| d.to_string().contains("DualSense")).context("мікрофон DualSense не знайдено")?;
+            let dm = host.input_devices()?.find(|d| d.to_string().contains("DualSense")).context("DualSense mic not found")?;
             let c = dm.default_input_config()?;
-            let st = dm.build_input_stream::<f32, _, _>(c.config(), |_: &[f32], _| {}, |e| println!("  !! мікрофон: {e}"), None)?;
+            let st = dm.build_input_stream::<f32, _, _>(c.config(), |_: &[f32], _| {}, |e| println!("  !! mic: {e}"), None)?;
             st.play()?;
             Some(st)
         } else {
@@ -1108,7 +1108,7 @@ pub fn haptics_ab(set: &str) -> Result<()> {
         let (tb, b) = bridge_stats()?;
         drop(mic);
         let d = |k: &str| stat(&b, k) - stat(&a, k);
-        let (pa, pb) = fit(&play); // кадр = pa*host + pb
+        let (pa, pb) = fit(&play); // frame = pa*host + pb
         let host_of = |frame: f64| (frame - pb) / pa;
         let samples: Vec<(f64, f64)> = imu
             .rows
@@ -1122,18 +1122,18 @@ pub fn haptics_ab(set: &str) -> Result<()> {
         let mut lat = Vec::new();
         let mut no_edge = 0;
         let mut missed = 0;
-        // рівень спокою — з паузи перед серією (між тиками ще дзвенить попередній)
+        // rest level comes from the pause before the series (the previous tick still rings between ticks)
         let first = host_of(ticks[0] as f64);
         let base: Vec<f64> = samples.iter().filter(|(ts, _)| *ts >= first - 900_000.0 && *ts < first - 50_000.0).map(|s| s.1).collect();
         if base.len() < 20 {
-            bail!("замало даних акселерометра перед серією");
+            bail!("not enough accelerometer data before the series");
         }
         let m = base.iter().sum::<f64>() / base.len() as f64;
         let sd = (base.iter().map(|v| (v - m).powi(2)).sum::<f64>() / base.len() as f64).sqrt();
         let thr = (6.0 * sd).max(60.0);
         for &f in &ticks {
             let t = host_of(f as f64);
-            // фронт: два вибірки поспіль над порогом після щонайменше 15 мс тиші
+            // edge: two consecutive samples above the threshold after at least 15 ms of silence
             let win: Vec<&(f64, f64)> = samples.iter().filter(|(ts, _)| *ts >= t - 20_000.0 && *ts < t + 380_000.0).collect();
             let mut quiet_since: Option<f64> = None;
             let mut hit = None;
@@ -1148,13 +1148,13 @@ pub fn haptics_ab(set: &str) -> Result<()> {
                     hit = Some(t1);
                     break;
                 } else if !above2 {
-                    // поодинокий викид — шум, чекаємо далі
+                    // a lone spike is noise, keep waiting
                 } else {
                     quiet_since = None;
                 }
             }
-            // «зник» — лише якщо у вікні взагалі немає вібрації (звіти по радіо можуть іти пачками,
-            // тож фронт може не впіймати; тоді удар є, але без точного моменту)
+            // "lost" only if there is no vibration in the window at all (reports over radio can arrive in bursts,
+            // so the edge may be missed; then the hit is there but without an exact time)
             let present = win.iter().any(|(ts, v)| *ts >= t + 20_000.0 && (v - m).abs() > thr);
             match (hit, present) {
                 (Some(ts), _) => lat.push((ts - t) / 1000.0),
@@ -1162,7 +1162,7 @@ pub fn haptics_ab(set: &str) -> Result<()> {
                 (None, false) => missed += 1,
             }
         }
-        // сирі дані прогону — для повторного аналізу
+        // raw run data, for re-analysis
         if let Ok(f) = std::fs::File::create(raw_dir.join(format!("{:02}.csv", rows_out.len()))) {
             let mut f = std::io::BufWriter::new(f);
             let _ = writeln!(f, "# {name}: {p}");
@@ -1197,7 +1197,7 @@ pub fn haptics_ab(set: &str) -> Result<()> {
         let _ = (ta, tb);
     }
     let _ = imu.finish();
-    // повернути налаштування користувача
+    // restore the user's settings
     let spk = if !settings.speaker { "off" } else if settings.speaker_auto { "auto" } else { "always" };
     std::fs::write(
         &prof,
@@ -1205,66 +1205,66 @@ pub fn haptics_ab(set: &str) -> Result<()> {
     )?;
     std::thread::sleep(Duration::from_secs(2));
     let _ = std::fs::remove_file(&prof);
-    let mut t = format!("Unwired — A/B профілів хаптики {}\nГеймпад: P{} {}\n\n", stamp(), s0["slot"], s0["addr"].as_str().unwrap_or(""));
+    let mut t = format!("Unwired — haptics profile A/B {}\nController: P{} {}\n\n", stamp(), s0["slot"], s0["addr"].as_str().unwrap_or(""));
     t += &format!(
         "{:<18}{:>9}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>10}{:>8}{:>8}{:>8}\n",
-        "профіль", "медіана", "розкид", "p95", "зникло", "без фр.", "викин.", "запізн.", "втр.ударів", "міст мс", "BT/с", "завис.", "мік.втр"
+        "profile", "median", "spread", "p95", "lost", "no edge", "drop.", "late", "lost hits", "bridge ms", "BT/s", "stalls", "mic lost"
     );
     for r in &rows_out {
         t += r;
         t += "\n";
     }
-    t += "\nЗатримка, мс — від Windows до перших коливань за акселерометром геймпада (зі сталою часткою Windows/IMU).\n";
-    t += "зникло — тиків із 60 без коливань; викин./запізн./втр.ударів — лічильники моста (h_dropped, lock_late, h_bursts_lost).\n";
+    t += "\nLatency, ms: from Windows to the first oscillation on the controller accelerometer (including a constant Windows/IMU part).\n";
+    t += "lost: ticks out of 60 with no oscillation; drop./late/lost hits: bridge counters (h_dropped, lock_late, h_bursts_lost).\n";
     let dir = crate::base_dir().join("logs").join("suite");
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("haptics-ab-{}.txt", stamp()));
     std::fs::write(&path, &t)?;
-    println!("\n{t}Звіт: {}", path.display());
+    println!("\n{t}Report: {}", path.display());
     Ok(())
 }
 
-// ---------------------------------------------------------------------------- адаптивні тригери
-/// Ефекти тригера (11 байтів поля ефекту в output-звіті): старі коди і нові (0x2x), як шлють ігри.
+// ---------------------------------------------------------------------------- adaptive triggers
+/// Trigger effects (the 11-byte effect field in the output report): old codes and new (0x2x) ones, as games send them.
 const TRIGGER_EFFECTS: [(&str, [u8; 11]); 6] = [
-    ("опір (0x01)", [0x01, 0x30, 0xC0, 0, 0, 0, 0, 0, 0, 0, 0]),
-    ("спуск (0x02)", [0x02, 0x50, 0xA0, 0xFF, 0, 0, 0, 0, 0, 0, 0]),
-    ("вібрація (0x06)", [0x06, 0x30, 0xFF, 0x20, 0, 0, 0, 0, 0, 0, 0]),
-    ("опір (0x21)", [0x21, 0xFE, 0x03, 0xF8, 0xFF, 0xFF, 0x3F, 0, 0, 0, 0]),
-    ("зброя (0x25)", [0x25, 0x08, 0x01, 0x07, 0, 0, 0, 0, 0, 0, 0]),
-    ("вібрація (0x26)", [0x26, 0xFC, 0x03, 0x00, 0xC0, 0xFF, 0x3F, 0, 0, 0, 30]),
+    ("resistance (0x01)", [0x01, 0x30, 0xC0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    ("release (0x02)", [0x02, 0x50, 0xA0, 0xFF, 0, 0, 0, 0, 0, 0, 0]),
+    ("vibration (0x06)", [0x06, 0x30, 0xFF, 0x20, 0, 0, 0, 0, 0, 0, 0]),
+    ("resistance (0x21)", [0x21, 0xFE, 0x03, 0xF8, 0xFF, 0xFF, 0x3F, 0, 0, 0, 0]),
+    ("weapon (0x25)", [0x25, 0x08, 0x01, 0x07, 0, 0, 0, 0, 0, 0, 0]),
+    ("vibration (0x26)", [0x26, 0xFC, 0x03, 0x00, 0xC0, 0xFF, 0x3F, 0, 0, 0, 30]),
 ];
 const TRIGGER_OFF: [u8; 11] = [0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
-/// Output-звіт 0x02 (USB, 48 байтів) з ефектом на обох тригерах — як шле гра.
+/// Output report 0x02 (USB, 48 bytes) with an effect on both triggers, as the game sends it.
 fn trigger_report(eff: &[u8; 11]) -> Vec<u8> {
     let mut r = vec![0u8; 48];
     r[0] = 0x02;
-    r[1] = 0x04 | 0x08; // дозвіл: правий і лівий тригер
+    r[1] = 0x04 | 0x08; // permission: right and left trigger
     r[11..22].copy_from_slice(eff);
     r[22..33].copy_from_slice(eff);
     r
 }
 
-/// Затримка й доставка ефектів адаптивних тригерів: надсилаємо ефект (як гра) і чекаємо, коли
-/// геймпад у вхідному звіті повідомить зміну стану тригерів (байти 41, 42, 47). Тригери не
-/// натискати. Працює однаково через міст і по кабелю.   unwired.exe --triggers
+/// Latency and delivery of adaptive trigger effects: send an effect (like a game) and wait until the
+/// controller reports a trigger state change in its input report (bytes 41, 42, 47). Don't
+/// press the triggers. Works the same through the bridge and over cable.   unwired.exe --triggers
 pub fn triggers() -> Result<()> {
-    println!("Тест адаптивних тригерів (~1 хв). Тригери не натискайте.\n");
+    println!("Adaptive trigger test (~1 min). Don't press the triggers.\n");
     let api = hidapi::HidApi::new().context("HID")?;
     let info = api
         .device_list()
         .find(|d| d.vendor_id() == 0x054C && matches!(d.product_id(), 0x0CE6 | 0x0DF2))
-        .context("HID DualSense не знайдено (міст запущений? геймпад підключено?)")?
+        .context("DualSense HID not found (bridge running? controller connected?)")?
         .clone();
-    let writer = info.open_device(&api).context("відкрити HID для запису")?;
+    let writer = info.open_device(&api).context("open HID for writing")?;
     let t0 = Instant::now();
     let imu = Imu::start(t0)?;
     println!("  HID: {}", imu.name);
     let state = |r: &[u8; 64]| (r[41], r[42], r[47]);
     let send = |eff: &[u8; 11]| -> Result<f64> {
         let t = t0.elapsed().as_micros() as f64;
-        writer.write(&trigger_report(eff)).context("запис output-звіту")?;
+        writer.write(&trigger_report(eff)).context("write output report")?;
         Ok(t)
     };
     let last_state = |after: f64| -> Option<(u8, u8, u8)> {
@@ -1310,18 +1310,18 @@ pub fn triggers() -> Result<()> {
         n / span.max(0.001)
     };
     let _ = imu.finish();
-    let mut t = format!("Unwired — тест адаптивних тригерів {}\nHID: {}, звітів/с: {rate:.0}\n\n", stamp(), info.product_string().unwrap_or(""));
-    t += &format!("{:<18}{:>9}{:>8}{:>8}{:>8}   стан тригерів у звіті геймпада (б.41 42 47): вимк → увімк\n", "ефект", "медіана", "мін", "p95", "не діяв");
+    let mut t = format!("Unwired — adaptive trigger test {}\nHID: {}, reports/s: {rate:.0}\n\n", stamp(), info.product_string().unwrap_or(""));
+    t += &format!("{:<18}{:>9}{:>8}{:>8}{:>8}   trigger state in the controller report (bytes 41 42 47): off -> on\n", "effect", "median", "min", "p95", "no effect");
     for l in &lines {
         t += l;
         t += "\n";
     }
-    t += "\nЗатримка, мс — від запису output-звіту в Windows до першого вхідного звіту, де геймпад показав новий стан тригерів\n";
-    t += "(туди й назад: ефект до геймпада + звіт від нього). «не діяв» — зі 8 спроб стан не змінився за 350 мс.\n";
+    t += "\nLatency, ms: from the output report write in Windows to the first input report where the controller showed the new trigger state\n";
+    t += "(round trip: effect to the controller + report back). 'no effect': the state did not change within 350 ms in any of 8 attempts.\n";
     let dir = crate::base_dir().join("logs").join("suite");
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("triggers-{}.txt", stamp()));
     std::fs::write(&path, &t)?;
-    println!("\n{t}Звіт: {}", path.display());
+    println!("\n{t}Report: {}", path.display());
     Ok(())
 }

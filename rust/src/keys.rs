@@ -1,5 +1,5 @@
-//! Ключі сполучення. Формат файлу — як у Bumble (data/ds5_keys.json), тож Python- і
-//! Rust-версії моста користуються тими самими ключами.
+//! Pairing keys. The file format is the same as Bumble's (data/ds5_keys.json), so the Python and
+//! Rust versions of the bridge use the same keys.
 
 use crate::hci::Addr;
 use serde_json::{json, Map, Value};
@@ -60,7 +60,7 @@ impl KeyStore {
         let _ = std::fs::write(&self.path, serde_json::to_string_pretty(&Value::Object(root)).unwrap());
     }
 
-    /// Усі сполучені контролери.
+    /// All paired controllers.
     pub fn peers(&self) -> Vec<Addr> {
         Self::ns(&self.load()).keys().filter_map(|k| Addr::parse(k)).collect()
     }
@@ -71,14 +71,14 @@ pub fn hex_encode(b: &[u8]) -> String {
 }
 
 pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
-    // не-ASCII: зріз s[i..i + 2] інакше може впасти посеред символу
+    // non-ASCII: slicing s[i..i + 2] could otherwise panic in the middle of a character
     if s.len() % 2 != 0 || !s.is_ascii() {
         return None;
     }
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
 }
 
-/// Адреса донгла, з якою сполучено контролери (data/ds5_dongle.json).
+/// Address of the dongle the controllers are paired with (data/ds5_dongle.json).
 pub fn load_dongle_address(path: &PathBuf) -> Option<Addr> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
     Addr::parse(v.get("address")?.as_str()?)
@@ -107,7 +107,7 @@ mod tests {
     fn hex_decode_rejects_bad_input_without_panic() {
         assert_eq!(hex_decode("abc"), None);
         assert_eq!(hex_decode("zz"), None);
-        assert_eq!(hex_decode("aé0"), None, "не-ASCII не має панікувати на межі символу");
+        assert_eq!(hex_decode("aé0"), None, "non-ASCII must not panic at a character boundary");
     }
 
     #[test]
