@@ -8,174 +8,168 @@
 </head>
 <body>
 <div class="app" id="app">
-  <header class="titlebar" data-tauri-drag-region>
-    <div class="brand"><div class="logo"></div>Unwired</div>
-    <div class="pills" id="pills"></div>
-    <div class="drag" data-tauri-drag-region></div>
-    <div class="winctl">
-      <button id="wMin" title="Minimize" aria-label="Minimize"><svg width="10" height="10"><path d="M0 5h10" stroke="currentColor"/></svg></button>
+  <header class="tb" data-tauri-drag-region>
+    <div class="wm" data-tauri-drag-region><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4 3v6.5a5 5 0 0 0 10 0V3" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M1 15.5h5M12 15.5h5" stroke="currentColor" stroke-width="2.2"/></svg>Unwired</div>
+    <nav class="nav" id="nav">
+      <button class="on" data-page="controllers">Controllers</button>
+      <button data-page="profiles">Game profiles</button>
+      <button data-page="settings">Settings</button>
+      <button data-page="activity">Activity<i class="badge" id="actBadge"></i></button>
+    </nav>
+    <div class="sp" data-tauri-drag-region></div>
+    <div class="stat" id="stat" data-tauri-drag-region></div>
+    <div class="ctl">
+      <button id="wMin" title="Minimize" aria-label="Minimize"><svg width="10" height="10"><path d="M0 5.5h10" stroke="currentColor"/></svg></button>
       <button id="wMax" title="Maximize" aria-label="Maximize"><svg width="10" height="10"><rect x=".5" y=".5" width="9" height="9" fill="none" stroke="currentColor"/></svg></button>
-      <button id="wClose" class="close" title="Close" aria-label="Close"><svg width="10" height="10"><path d="M0 0l10 10M10 0L0 10" stroke="currentColor"/></svg></button>
+      <button id="wClose" class="close" title="Close" aria-label="Close"><svg width="10" height="10"><path d="M.5.5l9 9M9.5.5l-9 9" stroke="currentColor"/></svg></button>
     </div>
   </header>
 
   <div class="body" id="body">
-    <nav class="rail">
-      <button class="nav on" data-page="controllers" aria-label="Controllers"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M7 8h10a5 5 0 0 1 4.8 6.4l-1 3.2a2.5 2.5 0 0 1-4.3.9L15 17H9l-1.5 1.5a2.5 2.5 0 0 1-4.3-.9l-1-3.2A5 5 0 0 1 7 8Z"/><path d="M8 11v3M6.5 12.5h3"/><circle cx="16" cy="11.5" r=".6" fill="currentColor"/><circle cx="17.5" cy="13.5" r=".6" fill="currentColor"/></svg><span class="tip">Controllers</span></button>
-      <button class="nav" data-page="profiles" aria-label="Game profiles"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="14" rx="3"/><path d="M8 21h8M10 9l4 2.5L10 14z"/></svg><span class="tip">Game profiles</span></button>
-      <button class="nav" data-page="settings" aria-label="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg><span class="tip">Settings</span></button>
-      <button class="nav" data-page="activity" aria-label="Activity"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span class="tip">Activity</span><span class="badge" id="actBadge"></span></button>
-      <div class="spacer"></div>
-      <span class="ver" id="ver"></span>
-    </nav>
-
-    <aside class="side">
-      <div class="section-title">Controllers</div>
-      <div id="slots" style="display:flex;flex-direction:column;gap:10px"></div>
-      <p class="hint">Press the PS button on a paired controller to connect it.</p>
-      <button class="pair-btn" id="pairBtn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>Pair a controller</button>
+    <aside class="ports">
+      <div id="slots"></div>
+      <div class="sp"></div>
+      <div class="foot">
+        <p class="hint">Press PS on a paired controller to connect it.</p>
+        <button class="btn primary block" id="pairBtn">Pair a controller</button>
+      </div>
     </aside>
 
     <main class="main" id="main">
       <!-- КОНТРОЛЕРИ -->
       <section class="page on" id="page-controllers">
-        <div class="head">
-          <div><h1 id="padTitle">Player 1</h1><div class="meta" id="padMeta"></div></div>
-          <div class="actions"><button class="btn danger" id="disconnectBtn">Disconnect</button></div>
+        <div class="hd">
+          <h1 id="padTitle">Player 1</h1>
+          <div class="meta" id="padMeta"></div>
+          <button class="btn" id="disconnectBtn">Disconnect</button>
         </div>
         <div id="padEmpty"></div>
         <div id="padLive">
-          <div class="hero" id="hero">
-            <div class="chips" id="chips"></div>
-            <div class="trig l"><span>L2</span><div class="tbar"><i id="l2bar"></i></div><span class="tval" id="l2val">0</span></div>
-            <div class="trig r"><span>R2</span><div class="tbar"><i id="r2bar"></i></div><span class="tval" id="r2val">0</span></div>
-            <svg class="pad-svg" viewBox="0 0 640 400" aria-label="Live controller view">
-              <defs>
-                <linearGradient id="bodyGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f4f6fb"/><stop offset=".55" stop-color="#d9deea"/><stop offset="1" stop-color="#b9c0d1"/></linearGradient>
-                <radialGradient id="capGrad" cx=".4" cy=".35"><stop offset="0" stop-color="#2a3352"/><stop offset="1" stop-color="#0e1325"/></radialGradient>
-                <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
-              </defs>
-              <rect class="shoulder" id="b4" x="120" y="44" width="110" height="22" rx="11"/>
-              <rect class="shoulder" id="b5" x="410" y="44" width="110" height="22" rx="11"/>
-              <path class="body-fill" d="M150,70 C200,50 440,50 490,70 C540,88 575,130 590,190 C610,265 625,330 600,365 C580,392 540,388 515,360 C490,332 470,300 430,292 L210,292 C170,300 150,332 125,360 C100,388 60,392 40,365 C15,330 30,265 50,190 C65,130 100,88 150,70 Z"/>
-              <path class="inner" d="M205,68 L435,68 C450,68 455,78 452,96 L440,190 C436,215 420,228 395,228 L245,228 C220,228 204,215 200,190 L188,96 C185,78 190,68 205,68 Z" opacity=".9"/>
-              <rect class="touch" id="b13" x="232" y="74" width="176" height="104" rx="16"/>
-              <path class="lbar" d="M224,84 C218,110 218,142 224,168"/>
-              <path class="lbar" d="M416,84 C422,110 422,142 416,168"/>
-              <circle class="finger" id="f0" r="9" opacity="0"/>
-              <circle class="finger" id="f1" r="9" opacity="0"/>
-              <rect class="btn-c" id="b8" x="200" y="86" width="9" height="22" rx="4.5"/>
-              <rect class="btn-c" id="b9" x="431" y="86" width="9" height="22" rx="4.5"/>
-              <g transform="translate(140,160)">
-                <circle r="46" fill="#cfd5e3"/>
-                <path class="btn-c" id="b15" d="M-11,-38 h22 v24 l-11,11 l-11,-11 z"/>
-                <path class="btn-c" id="b17" d="M-11,38 h22 v-24 l-11,-11 l-11,11 z"/>
-                <path class="btn-c" id="b18" d="M-38,-11 v22 h24 l11,-11 l-11,-11 z"/>
-                <path class="btn-c" id="b16" d="M38,-11 v22 h-24 l-11,-11 l11,-11 z"/>
-              </g>
-              <g transform="translate(500,160)">
-                <circle r="52" fill="#cfd5e3"/>
-                <circle class="btn-c" id="b3" cx="0" cy="-30" r="15"/><path class="sym" d="M0,-38 L7,-25 L-7,-25 Z" stroke="#43d6b5"/>
-                <circle class="btn-c" id="b2" cx="30" cy="0" r="15"/><circle class="sym" cx="30" cy="0" r="7" stroke="#ff6b7a"/>
-                <circle class="btn-c" id="b1" cx="0" cy="30" r="15"/><path class="sym" d="M-6,24 L6,36 M6,24 L-6,36" stroke="#7aa6ff"/>
-                <circle class="btn-c" id="b0" cx="-30" cy="0" r="15"/><rect class="sym" x="-36" y="-6" width="12" height="12" stroke="#f08bdc"/>
-              </g>
-              <circle class="stick-base" cx="240" cy="246" r="40"/>
-              <circle class="stick-base" cx="400" cy="246" r="40"/>
-              <circle class="stick-cap" id="b10" cx="240" cy="246" r="28"/>
-              <circle class="stick-cap" id="b11" cx="400" cy="246" r="28"/>
-              <circle class="btn-c" id="b12" cx="320" cy="250" r="12"/>
-              <rect class="btn-c" id="b14" x="309" y="272" width="22" height="7" rx="3.5"/>
-              <text class="lbl" x="168" y="38">L1</text><text class="lbl" x="458" y="38">R1</text>
+          <div class="draw">
+            <div class="trig lt"><span>L2</span><b class="num" id="l2val">0</b><div class="bar"><i id="l2bar"></i></div></div>
+            <div class="trig rt"><span>R2</span><b class="num" id="r2val">0</b><div class="bar"><i id="r2bar"></i></div></div>
+            <div class="stick lt"><div class="plot"><i id="lsDot"></i></div><div><span>Left stick</span><b class="num" id="lsX">x 0.00</b><b class="num" id="lsY">y 0.00</b></div></div>
+            <div class="stick rt"><div class="plot"><i id="rsDot"></i></div><div><span>Right stick</span><b class="num" id="rsX">x 0.00</b><b class="num" id="rsY">y 0.00</b></div></div>
+            <svg class="pad" viewBox="30 30 580 372" aria-label="Live controller view">
+              <path class="k" id="b4" d="M124,72 C134,50 198,42 228,46 L230,62 C200,58 160,62 124,72 Z"/>
+              <path class="k" id="b5" d="M516,72 C506,50 442,42 412,46 L410,62 C440,58 480,62 516,72 Z"/>
+              <path class="shell" d="M320,58 C270,58 200,56 162,62 C124,68 100,86 88,112 C74,146 60,200 50,250 C40,302 38,352 64,374 C88,394 126,386 144,362 C160,340 172,312 198,296 C222,282 262,290 320,290 C378,290 418,282 442,296 C468,312 480,340 496,362 C514,386 552,394 576,374 C602,352 600,302 590,250 C580,200 566,146 552,112 C540,86 516,68 478,62 C440,56 370,58 320,58 Z"/>
+              <path class="seam" d="M216,60 L206,170 C202,196 190,214 186,236 C182,258 186,278 198,296 M424,60 L434,170 C438,196 450,214 454,236 C458,258 454,278 442,296"/>
+              <path class="k" id="b13" d="M236,60 H404 C412,60 416,64 415,72 L409,156 C408,164 403,168 395,168 H245 C237,168 232,164 231,156 L225,72 C224,64 228,60 236,60 Z"/>
+              <path class="lb" d="M222,78 L228,150 M418,78 L412,150"/>
+              <circle class="finger" id="f0" r="8" opacity="0"/>
+              <circle class="finger" id="f1" r="8" opacity="0"/>
+              <g class="leds" id="leds"><circle cx="304" cy="180" r="2"/><circle cx="312" cy="180" r="2"/><circle cx="320" cy="180" r="2"/><circle cx="328" cy="180" r="2"/><circle cx="336" cy="180" r="2"/></g>
+              <rect class="k" id="b8" x="203" y="72" width="7" height="18" rx="3.5"/>
+              <rect class="k" id="b9" x="430" y="72" width="7" height="18" rx="3.5"/>
+              <path class="k" id="b15" d="M141,118 h18 v20 l-9,9 l-9,-9z"/>
+              <path class="k" id="b17" d="M141,194 h18 v-20 l-9,-9 l-9,9z"/>
+              <path class="k" id="b18" d="M112,147 v18 h20 l9,-9 l-9,-9z"/>
+              <path class="k" id="b16" d="M188,147 v18 h-20 l-9,-9 l9,-9z"/>
+              <g class="k face" id="b3"><circle cx="490" cy="128" r="13"/><path class="sym" d="M490,121 l6,10.5 h-12z"/></g>
+              <g class="k face" id="b2"><circle cx="518" cy="156" r="13"/><circle class="sym" cx="518" cy="156" r="5.5"/></g>
+              <g class="k face" id="b1"><circle cx="490" cy="184" r="13"/><path class="sym" d="M485,179 l10,10 M495,179 l-10,10"/></g>
+              <g class="k face" id="b0"><circle cx="462" cy="156" r="13"/><rect class="sym" x="456.5" y="150.5" width="11" height="11"/></g>
+              <circle class="well" cx="246" cy="228" r="33"/>
+              <circle class="well" cx="394" cy="228" r="33"/>
+              <g id="ls"><g class="k cap" id="b10"><circle cx="246" cy="228" r="22"/><circle class="sym" cx="246" cy="228" r="15"/></g></g>
+              <g id="rs"><g class="k cap" id="b11"><circle cx="394" cy="228" r="22"/><circle class="sym" cx="394" cy="228" r="15"/></g></g>
+              <circle class="k" id="b12" cx="320" cy="230" r="9"/>
+              <rect class="k" id="b14" x="312" y="252" width="16" height="5" rx="2.5"/>
             </svg>
           </div>
 
-          <div class="grid3">
-            <div class="card stat"><div class="label">Battery</div><div class="value" id="batVal">—</div></div>
-            <div class="card stat"><div class="label">Connection <span class="bars" id="bars"><i style="height:5px"></i><i style="height:9px"></i><i style="height:12px"></i><i style="height:16px"></i></span></div><div class="value" id="rateVal">—</div></div>
-            <div class="card stat"><div class="label">Windows sees it as</div><div style="margin-top:10px"><div class="seg accent" id="modeSeg"><button data-v="dualsense">DualSense</button><button data-v="xbox360">Xbox 360</button></div></div><div class="note" id="modeNote"></div></div>
+          <div class="read">
+            <div><div class="k">Battery</div><div class="v num" id="batVal">—</div><div class="s" id="batNote"></div></div>
+            <div><div class="k">Report rate</div><div class="v num" id="rateVal">—</div><div class="s">Bluetooth input</div></div>
+            <div><div class="k">Bridge delay</div><div class="v num" id="latVal">—</div><div class="s">Inside the bridge</div></div>
+            <div><div class="k">Windows sees it as</div><div class="seg" id="modeSeg"><button data-v="dualsense">DualSense</button><button data-v="xbox360">Xbox 360</button></div><div class="s" id="modeNote"></div></div>
           </div>
 
           <div class="tabs" id="ctabs">
-            <button class="tab on" data-tab="test">Test</button>
-            <button class="tab" data-tab="motion">Motion</button>
-            <button class="tab" data-tab="link">Link details</button>
+            <button class="on" data-tab="test">Test</button>
+            <button data-tab="motion">Motion</button>
+            <button data-tab="link">Link details</button>
           </div>
           <div class="tabpage on" id="tab-test">
             <div class="tests">
-              <div class="card test"><h4>Haptics</h4><p>Feel the HD rumble motors on each side.</p>
-                <div class="row"><button class="btn" data-test="left">Left</button><button class="btn" data-test="right">Right</button><button class="btn" data-test="sweep">Sweep</button></div></div>
-              <div class="card test"><h4>Speaker</h4><p id="spkHint">A short chime through the controller speaker or headphones.</p>
-                <div class="row"><button class="btn" data-test="speaker" id="chimeBtn">Play chime</button></div></div>
-              <div class="card test"><h4>Adaptive triggers</h4><p>Press L2 / R2 to feel it. A running game overrides this.</p>
-                <div class="seg" id="trigSeg"><button data-v="off" class="on">Off</button><button data-v="resistance">Resistance</button><button data-v="click">Click</button></div></div>
-              <div class="card test"><h4>Light bar</h4><p>Pick a colour. A running game may set its own.</p>
+              <div><h4>Haptics</h4><p>HD rumble, each side</p>
+                <div class="row"><button class="btn sm" data-test="left">Left</button><button class="btn sm" data-test="right">Right</button><button class="btn sm" data-test="sweep">Sweep</button></div></div>
+              <div><h4>Speaker</h4><p id="spkHint">Short chime</p>
+                <div class="row"><button class="btn sm" data-test="speaker" id="chimeBtn">Play chime</button></div></div>
+              <div><h4>Adaptive triggers</h4><p>Press L2 / R2 to feel it</p>
+                <div class="seg sm" id="trigSeg"><button data-v="off" class="on">Off</button><button data-v="resistance">Resistance</button><button data-v="click">Click</button></div></div>
+              <div><h4>Light bar</h4><p>A game may set its own</p>
                 <div class="row" id="swatches"></div></div>
             </div>
           </div>
           <div class="tabpage" id="tab-motion">
-            <div class="card"><div class="section-title" style="padding:0 0 10px">Gyroscope, °/s</div><div class="motion" id="gyro"></div>
-              <div class="section-title" style="padding:18px 0 10px">Accelerometer, g</div><div class="motion" id="accel"></div></div>
+            <div class="motion">
+              <div><h4>Gyroscope <span>°/s</span></h4><div id="gyro"></div></div>
+              <div><h4>Accelerometer <span>g</span></h4><div id="accel"></div></div>
+            </div>
           </div>
-          <div class="tabpage" id="tab-link"><div class="card"><div class="kv" id="linkKv"></div></div></div>
+          <div class="tabpage" id="tab-link"><div class="kv" id="linkKv"></div></div>
         </div>
       </section>
 
       <!-- ПРОФІЛІ -->
       <section class="page" id="page-profiles">
-        <div class="head"><div><h1>Game profiles</h1><div class="meta">Switch how Windows sees your controllers while a game is running.</div></div></div>
+        <div class="hd"><h1>Game profiles</h1><div class="meta">Switch how Windows sees your controllers while a game is running.</div></div>
         <div id="profBanner"></div>
-        <div class="card" style="margin-bottom:16px;display:flex;align-items:center;gap:16px">
-          <div style="flex:1"><b>Default mode</b><div style="color:var(--muted);font-size:12.5px">Used when no listed game is running. DualSense keeps adaptive triggers, HD haptics, speaker and mic; Xbox 360 works in every game through XInput.</div></div>
-          <div class="seg accent" id="defSeg"><button data-v="dualsense">DualSense</button><button data-v="xbox360">Xbox 360</button></div>
+        <div class="r">
+          <div><b>Default mode</b><em>Used when no listed game is running. DualSense keeps adaptive triggers, HD haptics, speaker and mic; Xbox 360 works in every game through XInput.</em></div>
+          <div class="c"><div class="seg" id="defSeg"><button data-v="dualsense">DualSense</button><button data-v="xbox360">Xbox 360</button></div></div>
         </div>
-        <div class="section-title" style="margin-bottom:8px">Your games</div>
-        <div class="plist" id="plist"></div>
+        <h2 class="sec-h">Your games</h2>
+        <div id="plist"></div>
         <div class="add">
-          <div class="field"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--faint)" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-            <input id="newProf" list="apps" placeholder="Add a game — type its .exe or pick a running app" spellcheck="false" autocomplete="off"><datalist id="apps"></datalist></div>
-          <button class="btn primary" id="addProf">Add</button>
+          <input id="newProf" list="apps" placeholder="Add a game: type its .exe or pick a running app" spellcheck="false" autocomplete="off"><datalist id="apps"></datalist>
+          <button class="btn primary" id="addProf">Add game</button>
         </div>
       </section>
 
       <!-- НАЛАШТУВАННЯ -->
       <section class="page" id="page-settings">
-        <div class="head"><div><h1>Settings</h1><div class="meta">Changes apply instantly.</div></div></div>
         <div class="settings">
-          <div class="subnav" id="subnav">
-            <button data-go="g-haptics">Haptics &amp; audio</button><button data-go="g-pc">PC control</button><button data-go="g-emu">Emulators</button>
-            <button data-go="g-notif">Notifications</button><button data-go="g-system">System</button><button data-go="g-paired">Paired controllers</button>
-          </div>
-          <div id="settingsBody"></div>
+          <aside class="index">
+            <h1>Settings</h1>
+            <div id="subnav">
+              <button data-go="g-haptics">Haptics &amp; audio</button><button data-go="g-pc">PC control</button><button data-go="g-emu">Emulators</button>
+              <button data-go="g-notif">Notifications</button><button data-go="g-system">System</button><button data-go="g-paired">Paired controllers</button>
+            </div>
+            <div class="sp"></div>
+            <p class="note">Changes apply immediately.<br>Unwired <span id="ver"></span></p>
+          </aside>
+          <div class="sheet" id="sheet"><div id="settingsBody"></div></div>
         </div>
       </section>
 
       <!-- ЖУРНАЛ -->
       <section class="page" id="page-activity">
-        <div class="head"><div><h1>Activity</h1><div class="meta">What the bridge did recently. The full technical log is in the logs folder.</div></div>
-          <div class="actions"><button class="btn" id="openLog">Open full log</button></div></div>
-        <div class="card" id="log"></div>
+        <div class="hd"><h1>Activity</h1><div class="meta">What the bridge did recently. The full technical log is in the logs folder.</div>
+          <button class="btn" id="openLog">Open full log</button></div>
+        <div id="log"></div>
       </section>
     </main>
   </div>
 </div>
 
 <div class="scrim" id="pairModal"><div class="modal">
-  <div class="pulse"><svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="#9cc0ff" stroke-width="1.4"><path d="M7 8h10a5 5 0 0 1 4.8 6.4l-1 3.2a2.5 2.5 0 0 1-4.3.9L15 17H9l-1.5 1.5a2.5 2.5 0 0 1-4.3-.9l-1-3.2A5 5 0 0 1 7 8Z"/></svg></div>
   <h2>Pair a new controller</h2>
   <p>On the controller, hold these together until the light bar flashes quickly:</p>
-  <div class="steps"><span class="key">Create</span>+<span class="key">PS</span></div>
-  <p style="margin-top:14px;color:var(--faint)" id="pairStatus">Searching…</p>
+  <div class="keys"><span class="key">Create</span><span class="plus">+</span><span class="key">PS</span></div>
+  <p class="status num" id="pairStatus">Searching…</p>
   <div class="acts"><button class="btn" id="cancelPair">Cancel</button></div>
 </div></div>
 
 <div class="scrim" id="forgetModal"><div class="modal">
-  <h2 style="margin-top:0">Forget this controller?</h2>
+  <h2>Forget this controller?</h2>
   <p id="forgetText"></p>
-  <div class="acts"><button class="btn" id="forgetNo">Cancel</button><button class="btn red" id="forgetYes">Forget</button></div>
+  <div class="acts"><button class="btn" id="forgetNo">Cancel</button><button class="btn bad" id="forgetYes">Forget</button></div>
 </div></div>
 
-<div class="toast" id="toast"><span class="dot" id="toastDot"></span><span id="toastText"></span></div>
+<div class="toast" id="toast"><span class="d" id="toastDot"></span><span id="toastText"></span></div>
 <script src="app.js"></script>
 </body>
 </html>
