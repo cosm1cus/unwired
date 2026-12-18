@@ -17,3 +17,5 @@ archive/
 
 # згенеровано tauri-build
 rust/gen/
+/THIRD-PARTY-NOTICES.html
+/dist/

@@ -1,7 +1,7 @@
 name: Release
 
-# Тег v* → зібрати exe, скласти портативний zip і опублікувати реліз.
-# Ручний запуск (workflow_dispatch) лише збирає zip як артефакт — для перевірки.
+# Тег v* → зібрати інсталятор (Tauri NSIS) і портативний zip, опублікувати реліз.
+# Ручний запуск (workflow_dispatch) лише збирає їх як артефакт — для перевірки.
 on:
   push:
     tags: ['v*']
@@ -35,15 +35,19 @@ jobs:
           }
           "version=$v" >> $env:GITHUB_OUTPUT
 
-      - name: Test and build
+      - name: Test
         working-directory: rust
-        run: |
-          cargo test --release --locked
-          cargo build --release --locked
+        run: cargo test --release --locked
 
+      # потрібні інсталятору як ресурс, тож до збірки
       - name: Third-party licenses
         working-directory: rust
         run: cargo about generate --locked --fail about.hbs -o ../THIRD-PARTY-NOTICES.html
+
+      # той самий exe потрапляє і в інсталятор, і в zip
+      - name: Build exe and installer
+        working-directory: rust
+        run: npx --yes @tauri-apps/cli@2 build --ci --config tauri.installer.json --bundles nsis -- --locked
 
       - name: Pack
         id: pack
@@ -57,20 +61,26 @@ jobs:
           Copy-Item dev/* "$dir/dev"
           Copy-Item rust/licenses/* "$dir/licenses"
           Compress-Archive -Path "$dir/*" -DestinationPath "dist/$name.zip"
-          $hash = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $name.zip" | Set-Content -Encoding ascii "dist/$name.zip.sha256"
+          Copy-Item (Get-Item rust/target/release/bundle/nsis/*-setup.exe) "dist/$name-setup.exe"
+          foreach ($f in "$name.zip", "$name-setup.exe") {
+            $hash = (Get-FileHash "dist/$f" -Algorithm SHA256).Hash.ToLower()
+            "$hash  $f" | Set-Content -Encoding ascii "dist/$f.sha256"
+          }
           "name=$name" >> $env:GITHUB_OUTPUT
 
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.pack.outputs.name }}
-          path: dist/*.zip*
+          path: |
+            dist/*.zip*
+            dist/*-setup.exe*
 
       - name: Publish release
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $n = "${{ steps.pack.outputs.name }}"
           gh release create $env:GITHUB_REF_NAME `
-            "dist/${{ steps.pack.outputs.name }}.zip" "dist/${{ steps.pack.outputs.name }}.zip.sha256" `
+            "dist/$n-setup.exe" "dist/$n-setup.exe.sha256" "dist/$n.zip" "dist/$n.zip.sha256" `
             --title "Unwired ${{ steps.ver.outputs.version }}" --generate-notes

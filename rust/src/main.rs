@@ -329,6 +329,10 @@ fn main() {
             }
         }
     }
+    // деінсталятор: прибрати задачі й копію в Program Files (див. elevate::uninstall)
+    if argv.len() == 2 && argv[1] == "--uninstall" {
+        std::process::exit(elevate::uninstall());
+    }
     if argv.len() == 6 && argv[1] == "--reload-firmware" {
         let v = u16::from_str_radix(&argv[2], 16).unwrap_or(0);
         let p = u16::from_str_radix(&argv[3], 16).unwrap_or(0);

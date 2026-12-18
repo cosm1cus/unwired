@@ -60,25 +60,32 @@ everything they would send over USB; Unwired carries it to the controller over t
 
 ## Install
 
-Download `unwired-<version>-win-x64.zip` from [Releases](https://github.com/cosm1cus/unwired/releases/latest)
-and unpack it to a folder of your own, for example `C:\Unwired` (not inside Program Files: pairing keys,
-settings and logs are kept next to the exe). The exe isn't code-signed yet, so Windows SmartScreen may warn
-the first time: More info → Run anyway. Then:
+Get one of these from [Releases](https://github.com/cosm1cus/unwired/releases/latest):
 
-1. Run `setup.bat`. It checks the dongle and usbip-win2 and downloads the installers to `tools\`
-   (Zadig and usbip-win2 from their official GitHub releases).
+- **`unwired-<version>-win-x64-setup.exe`**, the installer. It installs Unwired for your user into
+  `%LOCALAPPDATA%\Unwired` (no administrator prompt for the install itself), adds a Start menu shortcut
+  and an uninstaller in Settings → Apps.
+- `unwired-<version>-win-x64.zip`, the portable build. Unpack it to a folder of your own, for example
+  `C:\Unwired` (not inside Program Files: pairing keys, settings and logs are kept next to the exe).
+
+Neither is code-signed yet, so Windows SmartScreen may warn the first time: More info → Run anyway. Then:
+
+1. Run `setup.bat` from the install folder. It checks the dongle and usbip-win2 and downloads the
+   installers to `tools\` (Zadig and usbip-win2 from their official GitHub releases).
 2. Install usbip-win2 (`tools\USBip-*-x64.exe`).
 3. Switch the dongle to WinUSB once: `tools\zadig-*.exe` → Options → List All Devices → pick the dongle
    (`33FA 0001`) → WinUSB → Replace Driver. In other USB ports Unwired switches the driver itself.
    **Don't touch the DualSense in Zadig.**
-4. Start `unwired.exe` and accept the administrator prompt. It's needed so PC control can click in
+4. Start Unwired and accept the administrator prompt. It's needed so PC control can click in
    windows that run as administrator. After the first start Unwired runs through a Task Scheduler task
    without a prompt. The task starts a protected copy in `C:\Program Files\Unwired\`, not the exe in your
-   folder (any program could replace that one), so after you swap in a new build the prompt appears once
-   more to refresh the copy.
-5. Click **Pair controller** and hold Create + PS on the controller until the light blinks fast.
+   folder (any program could replace that one), so after an update the prompt appears once more to
+   refresh the copy.
+5. Click **Pair a controller** and hold Create + PS on the controller until the light blinks fast.
 
-`autostart_off.bat` removes the tasks, the protected copy and the shortcuts.
+To update, quit Unwired from its tray icon and run the new installer (or swap in the new exe).
+Uninstalling from Settings → Apps also removes the tasks and the protected copy; in the portable build
+`autostart_off.bat` does that.
 
 ## Measured
 
@@ -114,7 +121,7 @@ suite, a game trace and USB diagnostics.
 ## Your data
 
 Unwired doesn't talk to the internet. Its servers listen on `127.0.0.1` only (USB/IP on 3240, the optional
-DSU server on 26760). Pairing keys, settings and logs stay in the `data\` and `logs\` folders next to the exe.
+DSU server on 26760). Pairing keys, settings and logs stay in the `data\` and `logs\` folders next to the exe (in the install folder).
 Only `setup.bat` goes online, to download Zadig, usbip-win2 and UsbTreeView from their official sites.
 
 ## Develop
@@ -130,6 +137,14 @@ cargo build --release
 copy target\release\unwired.exe ..
 ```
 
+The installer is built with the Tauri CLI (needs Node.js and `THIRD-PARTY-NOTICES.html` from
+[cargo-about](https://github.com/EmbarkStudios/cargo-about) in the repository root):
+
+```powershell
+cargo about generate --fail about.hbs -o ..\THIRD-PARTY-NOTICES.html
+npx @tauri-apps/cli@2 build --config tauri.installer.json --bundles nsis
+```
+
 ## Layout
 
 | Path | What's there |
@@ -137,6 +152,7 @@ copy target\release\unwired.exe ..
 | `rust/src/` | The app: Bluetooth stack (`dongle`, `hci`, `host`, `keys`), the controller bridge (`bridge`, `multi`, `ds5`, `opus`), USB/IP server (`usbip`), Xbox mode (`xbox`), DSU (`dsu`), PC control (`pcmode`), measurements (`measure`) |
 | `ui/app/` | The window (plain HTML, CSS and JS in Tauri 2); open `index.html` in a browser to see it with demo data |
 | `scripts/`, `*.bat` | Setup, autostart and diagnostics |
+| `rust/tauri.installer.json`, `rust/nsis/` | Installer settings and hooks |
 | `dev/` | Measurement and test launchers |
 
 ## Support

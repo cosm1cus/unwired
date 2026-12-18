@@ -334,6 +334,32 @@ fn migrate_legacy() -> bool {
     auto
 }
 
+/// Прибрати все, що міст завів поза своєю папкою: задачі й захищену копію в Program Files.
+/// Викликає деінсталятор (`unwired.exe --uninstall`, з правами адміністратора).
+/// Код виходу: 0 — прибрано, 2 — немає прав адміністратора, 3 — міст ще працює.
+pub fn uninstall() -> i32 {
+    if instance_running() {
+        return 3;
+    }
+    if !is_elevated() {
+        return 2;
+    }
+    for name in [TASK, TASK_AUTO, LEGACY_TASK, LEGACY_TASK_AUTO] {
+        if task_exists(name) {
+            let _ = schtasks(&["/Delete", "/TN", name, "/F"]);
+        }
+    }
+    #[cfg(windows)]
+    crate::ui::autostart_reg_clear();
+    for dir in [INSTALL_DIR, LEGACY_DIR] {
+        let d = program_files().join(dir);
+        if d.is_dir() {
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+    0
+}
+
 pub fn autostart_get() -> bool {
     task_exists(TASK_AUTO)
 }
