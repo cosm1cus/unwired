@@ -19,9 +19,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      # один кеш на CI і релізи; зберігає лише master (кеш тегу іншим тегам недоступний)
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
+          shared-key: unwired
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-about
