@@ -64,7 +64,8 @@ jobs:
           Copy-Item (Get-Item rust/target/release/bundle/nsis/*-setup.exe) "dist/$name-setup.exe"
           foreach ($f in "$name.zip", "$name-setup.exe") {
             $hash = (Get-FileHash "dist/$f" -Algorithm SHA256).Hash.ToLower()
-            "$hash  $f" | Set-Content -Encoding ascii "dist/$f.sha256"
+            # LF, щоб `sha256sum -c` працював і поза Windows
+            [IO.File]::WriteAllText("$PWD/dist/$f.sha256", "$hash  $f`n")
           }
           "name=$name" >> $env:GITHUB_OUTPUT
 

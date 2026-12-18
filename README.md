@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="rust/icons/icon.png" width="96" alt="Unwired icon">
+  <img src="docs/images/logo.svg" width="96" alt="Unwired logo">
 </p>
 
 <h1 align="center">Unwired</h1>
