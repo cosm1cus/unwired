@@ -51,8 +51,51 @@ const LINK_SUPERVISION_S: f32 = 3.0;
 // ---------------------------------------------------------------------------- log
 /// Writes from a separate thread: if the console freezes (mouse selection), the bridge keeps running.
 struct Logger {
-    tx: Mutex<std::sync::mpsc::Sender<String>>,
+    /// the channel to the writer thread and the day of the last line (a date line is written when it changes)
+    tx: Mutex<(std::sync::mpsc::Sender<String>, u32)>,
     level: LevelFilter,
+}
+
+/// Local wall-clock time.
+pub(crate) struct Clock {
+    pub y: u16,
+    pub mo: u16,
+    pub d: u16,
+    pub h: u16,
+    pub mi: u16,
+    pub s: u16,
+    pub ms: u16,
+}
+
+impl Clock {
+    pub fn now() -> Clock {
+        #[cfg(windows)]
+        unsafe {
+            let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = std::mem::zeroed();
+            windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
+            Clock { y: t.wYear, mo: t.wMonth, d: t.wDay, h: t.wHour, mi: t.wMinute, s: t.wSecond, ms: t.wMilliseconds }
+        }
+        #[cfg(not(windows))]
+        {
+            // UTC: good enough off Windows (tests)
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+            let day = t.as_secs() % 86_400;
+            Clock { y: 1970, mo: 1, d: 1 + (t.as_secs() / 86_400 % 28) as u16, h: (day / 3600) as u16, mi: (day / 60 % 60) as u16, s: (day % 60) as u16, ms: t.subsec_millis() as u16 }
+        }
+    }
+    pub fn date(&self) -> String {
+        format!("{:04}-{:02}-{:02}", self.y, self.mo, self.d)
+    }
+    pub fn time(&self) -> String {
+        format!("{:02}:{:02}:{:02}.{:03}", self.h, self.mi, self.s, self.ms)
+    }
+    /// for file names: 20261221_130758
+    pub fn stamp(&self) -> String {
+        format!("{:04}{:02}{:02}_{:02}{:02}{:02}", self.y, self.mo, self.d, self.h, self.mi, self.s)
+    }
+    fn day(&self) -> u32 {
+        self.y as u32 * 10_000 + self.mo as u32 * 100 + self.d as u32
+    }
 }
 
 /// Console for the text modes (the exe is built as a windowed application).
@@ -86,7 +129,16 @@ impl log::Log for Logger {
         if !self.enabled(r.metadata()) {
             return;
         }
-        let _ = self.tx.lock().send(format!("{}\n", r.args()));
+        let now = Clock::now();
+        let mut g = self.tx.lock();
+        if g.1 != now.day() {
+            g.1 = now.day();
+            let _ = g.0.send(format!("---------------- {} ----------------\n", now.date()));
+        }
+        // leading blank lines stay before the time: "\nTotal:" → "\n13:07:58.123 Total:"
+        let msg = r.args().to_string();
+        let body = msg.trim_start_matches('\n');
+        let _ = g.0.send(format!("{}{} {body}\n", &msg[..msg.len() - body.len()], now.time()));
     }
     fn flush(&self) {}
 }
@@ -500,7 +552,7 @@ fn main() {
         });
     }
     driver::disable_quick_edit();
-    let logger = Box::leak(Box::new(Logger { tx: Mutex::new(ltx), level }));
+    let logger = Box::leak(Box::new(Logger { tx: Mutex::new((ltx, 0)), level }));
     let _ = log::set_logger(logger);
     log::set_max_level(level);
     install_panic_log();

@@ -471,7 +471,7 @@ if (!TAURI) setTimeout(() => {
 function demoApi() {
   const handlers = {};
   const st = {
-    version: '0.3.1-demo', elevated: true, autostart: true,
+    version: '0.3.2-demo', elevated: true, autostart: true,
     dongle: { state: 'ready', detail: '02:00:00:DA:00:01' }, usbip: true, fatal: null, pairing: null,
     slots: [
       { addr: 'AA:BB:CC:00:11:22', connected: true, since_secs: 1239, usb_port: '1', detach_secs: null, rate_in: 250, lat_in: 0.1, lat_audio: 16.8, stalls: 0, mic: false, audio: true, speaker: false, has_opus: true },
