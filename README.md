@@ -20,6 +20,13 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/cosm1cus/unwired/releases/latest"><b>Download</b></a> ·
+  <a href="#install">Install</a> ·
+  <a href="docs/guide.md">Guide: buttons, shortcuts, settings</a> ·
+  <a href="docs/development.md">Development</a>
+</p>
+
+<p align="center">
   <img src="docs/images/controllers.png" width="860" alt="Unwired with a connected controller: live triggers, sticks and readouts around a line drawing">
 </p>
 
@@ -42,12 +49,15 @@ everything they would send over USB; Unwired carries it to the controller over t
 - **Adaptive latency.** Haptics run with the shortest buffer while only haptics are playing, and switch to
   a safer one when the speaker or mic is in use.
 - **Up to four controllers**, each on its own virtual USB port.
-- **Xbox mode** for games without PlayStation support: the controller shows up as an Xbox 360 pad, with rumble.
-  Per-game profiles can switch the mode automatically when a game starts.
-- **Control the PC from the couch.** PS + L2 + R2 turns the controller into a mouse and keyboard
-  (sticks, touchpad, ✕ Enter, ○ Esc); the game sees the controller at rest meanwhile.
-- **Turn the controller off** by pressing PS three times. Low-battery notifications.
-- **Motion for emulators** (optional): a DSU / cemuhook server for Cemu, Dolphin, Azahar and other emulators.
+- **[Xbox mode](docs/guide.md#xbox-360-mode)** for games without PlayStation support: the controller shows up as
+  an Xbox 360 pad, with rumble. [Per-game profiles](docs/guide.md#game-profiles) can switch the mode automatically
+  when a game starts.
+- **[Control the PC from the couch.](docs/guide.md#pc-control)** PS + L2 + R2 turns the controller into a mouse
+  and keyboard; the game sees the controller at rest meanwhile.
+- **[Turn the controller off](docs/guide.md#controller-shortcuts)** by pressing PS three times. Low-battery
+  notifications.
+- **[Motion for emulators](docs/guide.md#motion-for-emulators-dsu)** (optional): a DSU / cemuhook server for Cemu,
+  Dolphin, Azahar and other emulators.
 - **A real app.** A calm window that reads like an instrument: the controller as a line drawing with live
   triggers, sticks and touchpad around it, a tray icon, autostart, an installer, and a built-in tester for
   buttons, motion, haptics, triggers, lightbar and speaker.
@@ -115,6 +125,8 @@ Neither is code-signed yet, so Windows SmartScreen may warn the first time: More
    refresh the copy.
 5. Click **Pair a controller** and hold Create + PS on the controller until the light blinks fast.
 
+Then see the [guide](docs/guide.md) for the controller shortcuts, PC control and what every setting does.
+
 To update, quit Unwired from its tray icon and run the new installer (or swap in the new exe).
 Uninstalling from Settings → Apps also removes the tasks and the protected copy; in the portable build
 `autostart_off.bat` does that.
@@ -133,59 +145,18 @@ which time the controller's own motion sensor against the signal sent to it.
 
 Most of the haptics delay is Windows audio itself and is the same on a cable.
 
-## Command line
+## Documentation
 
-`unwired.exe --help` lists every option. Useful ones:
-
-| Option | What it does |
+| | |
 |---|---|
-| `--console` | text mode with per-second stats (`dev\run_bridge_console.bat`) |
-| `--minimized` | start in the tray |
-| `--pair` | pair a controller without the window |
-| `--gain X` | haptics strength (1.0 = same as a cable) |
-| `--no-speaker` | don't send sound to the controller speaker |
-| `--trace` | record what a game sends to the controller (`logs\trace\`) |
-| `--no-elevate` | don't ask for administrator rights |
-
-`dev\` has the measurement and diagnostics tools: haptics and trigger latency tests, an automatic test
-suite, a game trace and USB diagnostics.
+| **[Guide](docs/guide.md)** | Controller shortcuts, PC control, Xbox mode, every page and setting of the app, tray, logs |
+| **[Development](docs/development.md)** | Command line, measurement tools, building from source, repository layout |
 
 ## Your data
 
 Unwired doesn't talk to the internet. Its servers listen on `127.0.0.1` only (USB/IP on 3240, the optional
 DSU server on 26760). Pairing keys, settings and logs stay in the `data\` and `logs\` folders next to the exe (in the install folder).
 Only `setup.bat` goes online, to download Zadig, usbip-win2 and UsbTreeView from their official sites.
-
-## Develop
-
-You need [Rust](https://rustup.rs) (stable, MSVC), the Visual Studio C++ build tools and CMake
-(for the static Opus build).
-
-```powershell
-git clone https://github.com/cosm1cus/unwired.git
-cd unwired\rust
-cargo test
-cargo build --release
-copy target\release\unwired.exe ..
-```
-
-The installer is built with the Tauri CLI (needs Node.js and `THIRD-PARTY-NOTICES.html` from
-[cargo-about](https://github.com/EmbarkStudios/cargo-about) in the repository root):
-
-```powershell
-cargo about generate --fail about.hbs -o ..\THIRD-PARTY-NOTICES.html
-npx @tauri-apps/cli@2 build --config tauri.installer.json --bundles nsis
-```
-
-## Layout
-
-| Path | What's there |
-|---|---|
-| `rust/src/` | The app: Bluetooth stack (`dongle`, `hci`, `host`, `keys`), the controller bridge (`bridge`, `multi`, `ds5`, `opus`), USB/IP server (`usbip`), Xbox mode (`xbox`), DSU (`dsu`), PC control (`pcmode`), measurements (`measure`) |
-| `ui/app/` | The window (plain HTML, CSS and JS in Tauri 2); open `index.html` in a browser to see it with demo data (`?page=settings`, `?tab=motion`, `?pair` pick a screen) |
-| `scripts/`, `*.bat` | Setup, autostart and diagnostics |
-| `rust/tauri.installer.json`, `rust/nsis/` | Installer settings and hooks |
-| `dev/` | Measurement and test launchers |
 
 ## Support
 
